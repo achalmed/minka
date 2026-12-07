@@ -30,9 +30,19 @@ MIGRACIONES = (
     # Recordatorios de eventos (2026-10-12).
     "ALTER TABLE agenda_eventos ADD COLUMN IF NOT EXISTS recordatorio_minutos integer",
     "ALTER TABLE agenda_eventos ADD COLUMN IF NOT EXISTS recordatorio_avisado_en timestamptz",
+    # Varios recordatorios, también en las series (2026-11-09).
+    "ALTER TABLE agenda_eventos ADD COLUMN IF NOT EXISTS recordatorios jsonb",
+    "ALTER TABLE agenda_eventos ADD COLUMN IF NOT EXISTS recordatorios_avisados jsonb NOT NULL DEFAULT '[]'::jsonb",
     # Por confirmar, autoría y clase de tarea (2026-10-18).
     "ALTER TABLE agenda_eventos ADD COLUMN IF NOT EXISTS actualizado_por integer",
     "ALTER TABLE tareas ADD COLUMN IF NOT EXISTS clase varchar(10) NOT NULL DEFAULT ''",
+    # Lo que una ocurrencia de una serie tiene de suyo: su responsable, su título, su agenda (2026-11-11, ocurrencias.py).
+    "ALTER TABLE agenda_eventos ADD COLUMN IF NOT EXISTS ocurrencias jsonb NOT NULL DEFAULT '{}'::jsonb",
+    # El último título que escribió el sistema en una tarea automática (2026-11-12, «Todo vinculado»): solo se recompone
+    # mientras la tarea lo conserve tal cual; si una persona lo tocó, ya no.
+    "ALTER TABLE tareas ADD COLUMN IF NOT EXISTS titulo_auto text NOT NULL DEFAULT ''",
+    # Lo por confirmar que la secretaria pone en el calendario, tenue y con su etiqueta (2026-11-24).
+    "ALTER TABLE agenda_eventos ADD COLUMN IF NOT EXISTS puesta_en_calendario boolean NOT NULL DEFAULT false",
     # El nombre viejo sale de los datos (2026-10-22, fase 10.4; propuesta §8.9): idempotente, al arrancar; el corte lo aplica
     # sobre los datos de producción y su vuelta atrás es restaurar el respaldo del corte.
     "UPDATE tareas SET origen = 'qillqa' WHERE origen = 'sgdp'",

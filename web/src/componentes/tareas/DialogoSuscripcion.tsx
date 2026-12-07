@@ -71,9 +71,9 @@ export default function DialogoSuscripcion({ abierto, alCerrar }: { abierto: boo
   return (
     <Dialog open={abierto} onClose={alCerrar} maxWidth="sm" fullWidth>
       <DialogTitle>Ver la agenda en otro calendario</DialogTitle>
-      <DialogContent dividers sx={{ display: 'grid', gap: 1.5 }}>
-        <Typography variant="body2" color="text.secondary">
-          Pegue esta dirección en Google Calendar («Otros calendarios → Desde URL»), Outlook («Agregar calendario → Suscribirse desde la web»), el calendario del celular o Super Productivity («Calendarios»). Se actualiza sola; es de solo lectura. Es personal: quien la tenga ve la agenda, así que no la comparta; si se filtra, renuévela.
+      <DialogContent dividers sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 1.5 }}>
+        <Typography variant="body2" color="text.secondary" title="Google Calendar: «Otros calendarios → Desde URL». Outlook: «Agregar calendario → Suscribirse desde la web». También el calendario del celular o Super Productivity («Calendarios»). Se actualiza sola y es de solo lectura. Si se filtra, renuévela.">
+          Pegue esta dirección en su calendario; es personal: no la comparta.
         </Typography>
         <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
           <FormControlLabel control={<Switch checked={soloMias} onChange={(e) => setSoloMias(e.target.checked)} />} label="Solo donde participo" />
@@ -81,8 +81,8 @@ export default function DialogoSuscripcion({ abierto, alCerrar }: { abierto: boo
         </Box>
         {token ? (
           <Box sx={{ display: 'flex', gap: 1 }}>
-            <TextField size="small" fullWidth value={url} InputProps={{ readOnly: true }} onFocus={(e) => e.target.select()} inputProps={{ 'aria-label': 'Dirección del calendario' }} />
-            <Button variant="contained" startIcon={<ContentCopyIcon />} onClick={() => void copiar()}>Copiar</Button>
+            <TextField size="small" fullWidth sx={{ minWidth: 0 }} value={url} InputProps={{ readOnly: true }} onFocus={(e) => e.target.select()} inputProps={{ 'aria-label': 'Dirección del calendario' }} />
+            <Button variant="contained" startIcon={<ContentCopyIcon />} onClick={() => void copiar()} sx={{ flexShrink: 0 }}>Copiar</Button>
           </Box>
         ) : (
           <Button variant="contained" onClick={() => void renovar()} sx={{ justifySelf: 'start' }}>Generar mi dirección</Button>
@@ -97,7 +97,6 @@ export default function DialogoSuscripcion({ abierto, alCerrar }: { abierto: boo
         </Button>
         {token && <Button color="error" onClick={() => void revocar()}>Revocar</Button>}
         {token && <Button onClick={() => void renovar()}>Renovar</Button>}
-        <Button onClick={alCerrar}>Cerrar</Button>
       </DialogActions>
     </Dialog>
   )

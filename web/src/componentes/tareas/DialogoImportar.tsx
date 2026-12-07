@@ -85,7 +85,7 @@ export default function DialogoImportar({ abierto, que, alCerrar }: { abierto: b
     <Dialog open={abierto} onClose={alCerrar} maxWidth="sm" fullWidth>
       <DialogTitle>{que === 'superproductivity' ? 'Importar de Super Productivity' : 'Importar un calendario (.ics)'}</DialogTitle>
       {ocupado && <LinearProgress />}
-      <DialogContent dividers sx={{ display: 'grid', gap: 1.5 }}>
+      <DialogContent dividers sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 1.5 }}>
         <Typography variant="body2" color="text.secondary">
           {que === 'superproductivity'
             ? 'Exporte desde Super Productivity (Ajustes → Sincronización y exportación → Exportar datos) y elija el .json.'
@@ -97,11 +97,11 @@ export default function DialogoImportar({ abierto, que, alCerrar }: { abierto: b
             <FormControlLabel control={<Switch checked={archivadas} onChange={(e) => { setArchivadas(e.target.checked); setResumen(null) }} />} label="También el archivo" />
           </Box>
         ) : (
-          <TextField select size="small" label="Tipo de los eventos importados" value={tipo} onChange={(e) => { setTipo(e.target.value); setResumen(null) }} sx={{ maxWidth: 320 }}>
+          <TextField select size="small" label="Tipo de los eventos importados" value={tipo} onChange={(e) => { setTipo(e.target.value); setResumen(null) }} sx={{ maxWidth: { xs: '100%', sm: 320 } }}>
             {Object.entries(NOMBRE_TIPO).map(([k, v]) => <MenuItem key={k} value={k}>{v}</MenuItem>)}
           </TextField>
         )}
-        <Button component="label" variant="outlined" startIcon={<UploadFileIcon />} sx={{ justifySelf: 'start' }}>
+        <Button component="label" variant="outlined" startIcon={<UploadFileIcon />} sx={{ justifySelf: 'start', maxWidth: '100%', overflowWrap: 'anywhere' }}>
           {archivo ? archivo.name : 'Elegir archivo'}
           <input
             hidden
@@ -130,7 +130,7 @@ export default function DialogoImportar({ abierto, que, alCerrar }: { abierto: b
               </Box>
             )}
             {resumen.avisos.length > 0 && (
-              <Box component="ul" sx={{ m: 0, mt: 0.5, pl: 2.5, fontSize: 12.5, color: 'text.secondary' }}>
+              <Box component="ul" sx={{ m: 0, mt: 0.5, pl: 2.5, fontSize: 13, color: 'text.secondary' }}>
                 {resumen.avisos.slice(0, 8).map((a) => <li key={a}>{a}</li>)}
               </Box>
             )}
@@ -138,7 +138,7 @@ export default function DialogoImportar({ abierto, que, alCerrar }: { abierto: b
         )}
       </DialogContent>
       <DialogActions>
-        <Button onClick={alCerrar}>{resumen?.aplicado ? 'Cerrar' : 'Cancelar'}</Button>
+        {!resumen?.aplicado && <Button onClick={alCerrar}>Cancelar</Button>}
         {!resumen?.aplicado && <Button variant="contained" disabled={!archivo || !resumen || nuevos === 0 || ocupado} onClick={() => void enviar(true)}>Importar</Button>}
       </DialogActions>
     </Dialog>

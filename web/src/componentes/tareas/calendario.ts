@@ -84,6 +84,28 @@ export function posicionEnDia(inicio: string, fin: string | null, dia: string, h
   return { desde: desde - lo, alto: hasta - desde }
 }
 
+/** De cuánto en cuánto salta un evento arrastrado: un cuarto de hora. */
+export const PASO_ARRASTRE = 15
+
+/** Cuánto puede correrse el dedo (px) entre tocar y soltar para que cuente como toque y no como desplazamiento. */
+export const UMBRAL_TOQUE = 10
+
+/** Un toque y no un desplazamiento (2026-11-13): soltar a menos de `umbral` px de donde se tocó. Así, deslizar el dedo
+ *  por la columna de horas del celular no abre «Agendar» en la celda donde terminó. */
+export const esToque = (desde: { x: number; y: number } | null, hasta: { x: number; y: number }, umbral = UMBRAL_TOQUE): boolean =>
+  desde !== null && Math.hypot(hasta.x - desde.x, hasta.y - desde.y) < umbral
+
+/**
+ * Lo que se arrastra una tarjeta (2026-11-01; Edison: «reubicar una tarjeta de la agenda a otro horario o
+ * día solo jalándola»): `dias` columnas y `minutos` redondeados al paso; conserva la duración. En hora local:
+ * un día más es la misma hora del día siguiente.
+ */
+export function moverEvento(inicio: string, fin: string | null, dias: number, minutos: number, paso = PASO_ARRASTRE): { inicio: Date; fin: Date | null } {
+  const a = new Date(inicio)
+  const nuevo = new Date(a.getFullYear(), a.getMonth(), a.getDate() + dias, a.getHours(), a.getMinutes() + Math.round(minutos / paso) * paso)
+  return { inicio: nuevo, fin: fin ? new Date(nuevo.getTime() + new Date(fin).getTime() - a.getTime()) : null }
+}
+
 /**
  * Carriles para los eventos de un día que se superponen (como Google Calendar): cada
  * evento recibe su carril y cuántos carriles tiene su grupo de superpuestos.
@@ -139,7 +161,8 @@ export function textoPlazo(fecha: string | null, hora: string | null, hoy: strin
 
 /** Ruta interna de un vínculo (`doc:12` → /documentos/12). */
 export function rutaVinculo(id: string): string | null {
-  const [p, n] = id.split(':')
+  // La Mediateca nombra sus fotos «fototeca:foto:N» (su referencia de Tiqsi): es la misma foto que «foto:N» (2026-11-12).
+  const [p, n] = id.startsWith('fototeca:foto:') ? ['foto', id.slice(14)] : id.split(':')
   switch (p) {
     case 'doc': return `/documentos/${n}`
     case 'pl': return `/proyectos/${n}`
@@ -151,6 +174,9 @@ export function rutaVinculo(id: string): string | null {
     case 'evento': return `/agenda?abrir=${n}`
     case 'entrada': return `/recibidos?ver=${n}`
     case 'rend': return `/rendiciones/${n}`
+    // Las claves que circulaban sin destino (2026-11-12, auditoría de integraciones de Qillqa, pendiente 9).
+    case 'pieza': return `/prensa?pieza=${n}`
+    case 'norma': return n ? `/inteligencia/norma/${encodeURIComponent(id.slice(6))}` : null
     default: return null
   }
 }
@@ -179,13 +205,20 @@ export const NOMBRE_PREFIJO: Record<string, string> = {
   entrada: 'Recibido',
 }
 
-/** Recurrencia en palabras: «cada semana: mar, mié · hasta el 15/12». */
-export function textoRecurrencia(r: { frecuencia: string; intervalo?: number; dias?: number[]; hasta?: string | null } | null): string {
+/** Recurrencia en palabras: «cada semana: mar, mié · hasta el 15/12». La ficha prefiere la del servidor
+ *  (`repeticion`), que también dice la mensual y la anual (2026-11-09). */
+export function textoRecurrencia(r: { frecuencia: string; intervalo?: number; dias?: number[]; hasta?: string | null; veces?: number | null } | null): string {
   if (!r) return ''
   const dias = r.dias && r.dias.length ? r.dias : []
-  const base = r.frecuencia === 'diaria' || dias.length === 7
-    ? 'todos los días'
-    : `${(r.intervalo ?? 1) > 1 ? `cada ${r.intervalo} semanas` : 'cada semana'}${dias.length ? `: ${dias.map((d) => DIAS_CORTOS[d]).join(', ')}` : ''}`
+  const n = r.intervalo ?? 1
+  const base = r.frecuencia === 'mensual'
+    ? (n > 1 ? `cada ${n} meses` : 'cada mes')
+    : r.frecuencia === 'anual'
+      ? (n > 1 ? `cada ${n} años` : 'cada año')
+      : r.frecuencia === 'diaria' || dias.length === 7
+        ? (n > 1 ? `cada ${n} días` : 'todos los días')
+        : `${n > 1 ? `cada ${n} semanas` : 'cada semana'}${dias.length ? `: ${dias.map((d) => DIAS_CORTOS[d]).join(', ')}` : ''}`
+  if (r.veces) return `${base} · ${r.veces} veces`
   return r.hasta ? `${base} · hasta el ${r.hasta.slice(8, 10)}/${r.hasta.slice(5, 7)}` : base
 }
 
@@ -238,6 +271,23 @@ export function tramos<T extends { inicio: string; fin: string | null; todo_el_d
     finDeRenglon[renglon] = t.hasta
     return { ...t, renglon }
   })
+}
+
+/**
+ * Las horas que muestra la imagen del calendario (2026-11-01): de 8 a 20 y, si algo empieza antes o termina
+ * después, hasta abarcarlo (sin salir de 0–24). Solo los eventos con hora de esos días. Pura.
+ */
+export function franjaHoras(eventos: { inicio: string; fin: string | null; todo_el_dia: boolean }[], dias: string[], desde = 8, hasta = 20): [number, number] {
+  let lo = desde
+  let hi = hasta
+  for (const e of eventos) {
+    if (esDeFranja(e) || !dias.includes(isoDia(new Date(e.inicio)))) continue
+    const i = minutosDe(e.inicio)
+    const f = e.fin ? minutosDe(e.fin) : i + 60
+    lo = Math.min(lo, Math.floor(i / 60))
+    hi = Math.max(hi, Math.ceil((f > i ? f : i + 60) / 60))
+  }
+  return [Math.max(0, lo), Math.min(24, hi)]
 }
 
 /** Los días AAAA-MM-DD de [desde, hasta], ambos incluidos. */

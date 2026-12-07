@@ -3,7 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  carriles, cuadriculaMes, desdeIso, diasDeLaSemana, isoDia, posicionEnDia, rutaVinculo, textoPlazo, textoRecurrencia, tituloSemana,
+  carriles, cuadriculaMes, desdeIso, diasDeLaSemana, esToque, franjaHoras, horaDe, isoDia, moverEvento, posicionEnDia, rutaVinculo, textoPlazo, textoRecurrencia, tituloSemana,
 } from '../src/componentes/tareas/calendario.ts'
 
 test('la semana empieza en lunes y el mes muestra 42 días', () => {
@@ -67,12 +67,50 @@ test('texto del plazo', () => {
 test('rutas de los vínculos y recurrencia en palabras', () => {
   assert.equal(rutaVinculo('doc:12'), '/documentos/12')
   assert.equal(rutaVinculo('pl:3'), '/proyectos/3')
+  // Las que circulaban sin destino (2026-11-12): la pieza de prensa, la norma y la foto con su nombre de la Mediateca.
+  assert.equal(rutaVinculo('pieza:7'), '/prensa?pieza=7')
+  assert.equal(rutaVinculo('norma:ley_27444'), '/inteligencia/norma/ley_27444')
+  assert.equal(rutaVinculo('fototeca:foto:9'), '/fototeca')
+  assert.equal(rutaVinculo('anuncio:2'), null)
   assert.equal(rutaVinculo('sr:2'), '/informes/2')
   assert.equal(rutaVinculo('entrada:5'), '/recibidos?ver=5')
   assert.equal(rutaVinculo('persona:7'), '/directorio?contacto=7')
   assert.equal(rutaVinculo('inst:4'), '/directorio?pestana=instituciones&ver=4')
-  assert.equal(rutaVinculo('norma:x'), null)
+  assert.equal(rutaVinculo('comision:x'), null)   // sin página propia
   assert.equal(textoRecurrencia({ frecuencia: 'semanal', dias: [1, 2], hasta: '2026-12-15' }), 'cada semana: mar, mié · hasta el 15/12')
   assert.equal(textoRecurrencia({ frecuencia: 'diaria' }), 'todos los días')
   assert.equal(textoRecurrencia({ frecuencia: 'semanal', intervalo: 2, dias: [5] }), 'cada 2 semanas: sáb')
+})
+
+test('arrastrar una tarjeta: días y cuartos de hora, con su duración', () => {
+  // Miércoles 17:45–19:15, un día a la derecha y 20 minutos abajo → jueves 18:00–19:30.
+  const m = moverEvento('2026-11-04T17:45:00', '2026-11-04T19:15:00', 1, 20)
+  assert.equal(isoDia(m.inicio), '2026-11-05')
+  assert.equal(horaDe(m.inicio.toISOString()), '18:00')
+  assert.equal(horaDe(m.fin!.toISOString()), '19:30')
+  // Hacia atrás y hacia arriba; sin fin, sigue sin fin; 7 minutos no alcanzan a mover.
+  const a = moverEvento('2026-11-03T18:00:00', null, -2, -60)
+  assert.equal(isoDia(a.inicio), '2026-11-01')
+  assert.equal(horaDe(a.inicio.toISOString()), '17:00')
+  assert.equal(a.fin, null)
+  assert.equal(horaDe(moverEvento('2026-11-03T18:00:00', null, 0, 7).inicio.toISOString()), '18:00')
+})
+
+test('las horas de la imagen del calendario abarcan lo agendado', () => {
+  const dias = ['2026-11-03', '2026-11-04']
+  assert.deepEqual(franjaHoras([], dias), [8, 20])
+  assert.deepEqual(franjaHoras([
+    { inicio: '2026-11-03T07:30:00', fin: '2026-11-03T09:00:00', todo_el_dia: false },
+    { inicio: '2026-11-04T19:45:00', fin: '2026-11-04T21:10:00', todo_el_dia: false },
+    // Fuera de esos días, o de todo el día: no cuentan.
+    { inicio: '2026-11-05T05:00:00', fin: '2026-11-05T06:00:00', todo_el_dia: false },
+    { inicio: '2026-11-03T00:00:00', fin: '2026-11-04T00:00:00', todo_el_dia: true },
+  ], dias), [7, 22])
+})
+
+test('un toque sin moverse abre «Agendar»; un desplazamiento con el dedo, no', () => {
+  assert.equal(esToque({ x: 100, y: 200 }, { x: 103, y: 205 }), true)
+  assert.equal(esToque({ x: 100, y: 200 }, { x: 100, y: 240 }), false) // deslizó la columna de horas
+  assert.equal(esToque({ x: 100, y: 200 }, { x: 108, y: 206 }), false) // 10 px justos ya no es toque
+  assert.equal(esToque(null, { x: 0, y: 0 }), false) // se canceló (el navegador tomó el gesto)
 })

@@ -25,10 +25,11 @@ from types import SimpleNamespace
 from tiqsi.modulo import opcional
 from tiqsi.puertos import Usuario, usuario_actual
 
-from minka.modelos import AgendaToken, EventoAgenda, EventoParticipante, Tarea
+from minka.modelos import AgendaToken, AjusteMinka, EventoAgenda, EventoParticipante, Tarea
+from minka import acciones
 from minka import agenda_reglas as ar
+from minka import ocurrencias as oc
 from minka import agenda_detectada
-from minka import eventos as salida
 from minka.config import config
 from minka.db import obtener_sesion_minka
 from minka import tareas as svc
@@ -41,9 +42,14 @@ router_ics = APIRouter(tags=["agenda"])
 VENTANA_MAXIMA = timedelta(days=400)
 
 
+# Lo que se HACE con un evento (validar, crear, confirmar, reprogramar, descartar, la lista por confirmar) vive en
+# `acciones.py`, que usan esta API y el contrato «agenda.v1» (2026-11-10). Aquí quedan los nombres de siempre, que
+# traducen sus rechazos a HTTP.
+
+
 def _puede_escribir(u: Usuario) -> None:
-    if u.rol == "invitado":
-        raise HTTPException(403, "La cuenta de invitado solo puede consultar.")
+    with acciones.como_http():
+        acciones.puede_escribir(u)
 
 
 class ParticipanteEntrada(BaseModel):
@@ -72,6 +78,8 @@ class EventoEntrada(BaseModel):
     version: int | None = None
     # Minutos antes del inicio; None = por omisión del tipo; 0 = sin recordatorio (2026-10-12).
     recordatorio_minutos: int | None = None
+    # Varios (2026-11-09): minutos antes del inicio, 0 = a la hora; [] = ninguno; si no viaja, vale `recordatorio_minutos`.
+    recordatorios: list[int] | None = None
 
 
 class VerificarEntrada(BaseModel):
@@ -88,32 +96,34 @@ class OmitirEntrada(BaseModel):
     fecha: str  # AAAA-MM-DD de la ocurrencia
 
 
-def _con_zona(dt: datetime) -> datetime:
-    return dt if dt.tzinfo else dt.replace(tzinfo=svc.zona())
+class OcurrenciaEntrada(BaseModel):
+    """Lo de UNA fecha de una serie (2026-11-11): solo viaja lo que se cambia; None o "" lo quita."""
+    fecha: str  # AAAA-MM-DD de la ocurrencia
+    responsable_id: int | None = None
+    titulo: str | None = Field(default=None, max_length=300)
+    descripcion: str | None = None
+    # El estado (2026-11-24): solo de esa fecha, o de ella y las siguientes. Nunca de toda la serie (eso es la ficha).
+    estado: str | None = None
+    alcance: str = "fecha"
+    version: int | None = None
+
+
+class OrdinariasEntrada(BaseModel):
+    omitir: bool
+
+
+class EnSemanaEntrada(BaseModel):
+    fecha: str  # AAAA-MM-DD de la ocurrencia
+    activa: bool  # True = reactivarla (hay sesión); False = omitirla otra vez
+
+
+_con_zona = acciones.con_zona
+_clave_participante = acciones.clave_participante
 
 
 def _validar(datos: EventoEntrada) -> None:
-    if datos.tipo not in ar.TIPOS:
-        raise HTTPException(422, f"Tipo de evento desconocido: {datos.tipo}.")
-    if datos.estado not in ar.ESTADOS:
-        raise HTTPException(422, f"Estado desconocido: {datos.estado}.")
-    if datos.modalidad not in ar.MODALIDADES:
-        raise HTTPException(422, f"Modalidad desconocida: {datos.modalidad}.")
-    if datos.fin is not None and _con_zona(datos.fin) < _con_zona(datos.inicio):
-        raise HTTPException(422, "El fin no puede ser anterior al inicio.")
-    for p in datos.participantes:
-        if p.rol not in ar.ROLES_PARTICIPANTE:
-            raise HTTPException(422, f"Rol de participante desconocido: {p.rol}.")
-        if not (p.usuario_id or p.persona_id or p.nombre.strip()):
-            raise HTTPException(422, "Cada participante es una cuenta, una persona del directorio o un nombre.")
-
-
-def _clave_participante(p) -> str:
-    if p.usuario_id:
-        return f"u:{p.usuario_id}"
-    if p.persona_id:
-        return f"p:{p.persona_id}"
-    return f"n:{(p.nombre or '').strip().lower()}"
+    with acciones.como_http():
+        acciones.validar_evento(datos)
 
 
 def _ocurrencias(e, desde: datetime, hasta: datetime) -> list[tuple[datetime, datetime | None]]:
@@ -144,16 +154,72 @@ async def _eventos_en(sesion: AsyncSession, desde: datetime, hasta: datetime, ex
     return list((await sesion.execute(consulta.order_by(EventoAgenda.inicio))).scalars().all())
 
 
-async def _expandir(sesion: AsyncSession, eventos: list[EventoAgenda], desde: datetime, hasta: datetime) -> tuple[list[dict], list[dict]]:
-    """(ocurrencias serializadas, choques)."""
+# --- sin sesiones ordinarias en la Semana de representación (2026-10-31, agenda_reglas.py) ---------------------------
+
+CLAVE_ORDINARIAS_SR = "agenda_ordinarias_en_sr"
+
+
+async def _ajuste_sr(sesion: AsyncSession) -> dict:
+    fila = await sesion.get(AjusteMinka, CLAVE_ORDINARIAS_SR)
+    return ar.ajuste_sr(fila.valor if fila else None)
+
+
+async def _guardar_ajuste_sr(sesion: AsyncSession, valor: dict) -> None:
+    fila = await sesion.get(AjusteMinka, CLAVE_ORDINARIAS_SR)
+    if fila is None:
+        sesion.add(AjusteMinka(clave=CLAVE_ORDINARIAS_SR, valor=valor))
+    else:
+        fila.valor = valor
+
+
+async def _dias_sr(sesion: AsyncSession, desde: datetime, hasta: datetime) -> dict[str, str]:
+    """{fecha: rótulo} de los días de la ventana que caen en una Semana de representación: las de la Semana
+    («semanas.v1», con su código) y los eventos «Semana de representación» de la Agenda (confirmados)."""
+    tz = svc.zona()
+    semanas: list[dict] = []
+    sem = opcional("semanas.v1")
+    if sem is not None and "periodos" in dir(sem):
+        for s in await sem.periodos(desde.astimezone(tz).date().isoformat(), hasta.astimezone(tz).date().isoformat()):
+            semanas.append({"inicio": s.get("inicio"), "fin": s.get("fin"),
+                            "rotulo": f"Semana de representación {s.get('codigo') or ''}".strip()})
+    propias = await _eventos_en(sesion, desde, hasta, EventoAgenda.tipo == "semana_representacion")
+    for e in propias:
+        if e.estado in ar.INACTIVOS:
+            continue
+        for i, f in _ocurrencias(e, desde, hasta):
+            semanas.append({"inicio": i.astimezone(tz).date().isoformat(),
+                            "fin": (f or i).astimezone(tz).date().isoformat(), "rotulo": "Semana de representación"})
+    return ar.dias_de_semanas(semanas, desde.astimezone(tz).date(), hasta.astimezone(tz).date())
+
+
+async def _expandir(sesion: AsyncSession, eventos: list[EventoAgenda], desde: datetime, hasta: datetime,
+                    omitidas: list[dict] | None = None) -> tuple[list[dict], list[dict]]:
+    """(ocurrencias serializadas, choques). Una sesión ordinaria en un día de la Semana de representación no va:
+    si se pasa `omitidas`, se deja allí (con `semana`), para mostrarla aparte y poder reactivarla."""
     datos = await svc.serializar_eventos(sesion, eventos)
     tz = svc.zona()
+    # Lo de cada ocurrencia de una serie (2026-11-11, ocurrencias.py): sin el ordinal, el responsable ni la agenda de su
+    # primera fecha, salvo lo que esa ocurrencia tenga de suyo. Los nombres de sus responsables propios, de una vez.
+    propios = {r for e in eventos for d in (getattr(e, "ocurrencias", None) or {}).values()
+               if isinstance(d, dict) and (r := d.get("responsable_id"))}
+    nombres_propios = await svc.nombres_usuarios(sesion, propios) if propios else {}
+    hay_ordinarias = any(ar.es_ordinaria(e.tipo, e.recurrencia, e.titulo) for e in eventos)
+    dias = await _dias_sr(sesion, desde, hasta) if hay_ordinarias else {}
+    ajuste = await _ajuste_sr(sesion) if dias else ar.ajuste_sr(None)
     ocs: list[dict] = []
     for e in eventos:
         for i, f in _ocurrencias(e, desde, hasta):
             fecha = i.astimezone(tz).date().isoformat()
+            semana, omitir = ar.en_semana(e.id, e.tipo, e.recurrencia, fecha, dias, ajuste, e.titulo)
+            if omitir:
+                if omitidas is not None:
+                    omitidas.append({**datos[e.id], "clave": f"{e.id}:{fecha}", "ocurrencia": fecha,
+                                     "inicio": i.astimezone(tz).isoformat(), "fin": f.astimezone(tz).isoformat() if f else None,
+                                     "serie_inicio": datos[e.id]["inicio"], "semana": semana, "choque": False})
+                continue
             ocs.append({
-                **datos[e.id],
+                **({"semana": semana} if semana else {}),
+                **ocurrencia_de(e, datos[e.id], fecha, nombres_propios),
                 "clave": f"{e.id}:{fecha}",
                 "ocurrencia": fecha,
                 "inicio": i.astimezone(tz).isoformat(),
@@ -179,6 +245,16 @@ async def _expandir(sesion: AsyncSession, eventos: list[EventoAgenda], desde: da
         o.pop("_f")
         o["choque"] = o["clave"] in con_choque
     return ocs, cruces
+
+
+def ocurrencia_de(e: EventoAgenda, datos: dict, fecha: str, nombres: dict[int, str]) -> dict:
+    """La ficha serializada `datos` de `e` como se muestra en su ocurrencia del `fecha` (AAAA-MM-DD local): título,
+    responsable (id y nombre), descripción y `temas` (ocurrencias.de_la_ocurrencia). Un evento único, tal cual."""
+    inicio_serie = e.inicio.astimezone(svc.zona()).date().isoformat()
+    o = oc.de_la_ocurrencia(datos, fecha, inicio_serie, getattr(e, "ocurrencias", None))
+    if o.get("responsable_id") != datos.get("responsable_id"):
+        o["responsable"] = nombres.get(o["responsable_id"] or 0, "")
+    return o
 
 
 def _ventana(desde: str | None, hasta: str | None) -> tuple[datetime, datetime]:
@@ -236,9 +312,55 @@ async def listar(
         ids = await svc.origenes_con(sesion, entidad.strip(), "evento")
         extra.append(EventoAgenda.id.in_(ids or [0]))
     eventos = await _eventos_en(sesion, ini, fin, and_(*extra) if extra else None, con_solicitudes)
-    ocs, cruces = await _expandir(sesion, eventos, ini, fin)
+    omitidas: list[dict] = []
+    ocs, cruces = await _expandir(sesion, eventos, ini, fin, omitidas)
+    omitidas.sort(key=lambda o: o["inicio"])
+    # Lo por confirmar que se puso en el calendario (2026-11-24), APARTE de `eventos`: solo lo pinta el calendario; los
+    # choques, la programación, los recordatorios y el ICS siguen contando lo confirmado y nada más.
+    propuestas: list[dict] = []
+    if not con_solicitudes:
+        puestas = await _eventos_en(sesion, ini, fin, and_(EventoAgenda.estado == ar.POR_CONFIRMAR,
+                                                           EventoAgenda.puesta_en_calendario.is_(True), *extra), True)
+        propuestas, _ = await _expandir(sesion, puestas, ini, fin) if puestas else ([], [])
+        con_choque = ar.claves_en_choque(propuestas, ocs)
+        for p in propuestas:
+            p["choque"] = p["clave"] in con_choque
+    # Las ordinarias que no van por la Semana de representación, aparte (se ven y se reactivan), y si la regla rige.
     return {"desde": ini.isoformat(), "hasta": fin.isoformat(), "eventos": ocs, "choques": cruces,
-            "por_confirmar": await _cuantos_por_confirmar(sesion)}
+            "propuestas": propuestas, "por_confirmar": await _cuantos_por_confirmar(sesion), "omitidas": omitidas,
+            "ordinarias_en_sr": {"omitir": (await _ajuste_sr(sesion))["omitir"]}}
+
+
+@router.put("/ordinarias-en-sr")
+async def ordinarias_en_sr(datos: OrdinariasEntrada, usuario: Usuario = Depends(usuario_actual),
+                           sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """Prende o apaga la regla «sin sesiones ordinarias en la Semana de representación» (para todo el despacho)."""
+    _puede_escribir(usuario)
+    ajuste = await _ajuste_sr(sesion)
+    await _guardar_ajuste_sr(sesion, {**ajuste, "omitir": datos.omitir})
+    await sesion.commit()
+    return {"omitir": datos.omitir}
+
+
+@router.post("/eventos/{eid}/en-sr")
+async def en_sr(eid: int, datos: EnSemanaEntrada, usuario: Usuario = Depends(usuario_actual),
+                sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """Una ordinaria en la Semana de representación que SÍ se realiza (`activa`), o que vuelve a omitirse."""
+    _puede_escribir(usuario)
+    e = await sesion.get(EventoAgenda, eid)
+    if e is None:
+        raise HTTPException(404, "El evento no existe.")
+    if not ar.es_ordinaria(e.tipo, e.recurrencia, e.titulo):
+        raise HTTPException(422, "Solo una sesión ordinaria (una serie del Pleno o de una comisión) se omite en la Semana.")
+    try:
+        fecha = date.fromisoformat(datos.fecha[:10]).isoformat()
+    except ValueError:
+        raise HTTPException(422, "Fecha AAAA-MM-DD.") from None
+    ajuste = await _ajuste_sr(sesion)
+    reactivadas = set(ajuste["reactivadas"]) - {f"{eid}:{fecha}"} | ({f"{eid}:{fecha}"} if datos.activa else set())
+    await _guardar_ajuste_sr(sesion, {**ajuste, "reactivadas": sorted(reactivadas)})
+    await sesion.commit()
+    return {"ok": True, "activa": datos.activa}
 
 
 async def _cuantos_por_confirmar(sesion: AsyncSession) -> int:
@@ -247,8 +369,14 @@ async def _cuantos_por_confirmar(sesion: AsyncSession) -> int:
         EventoAgenda.estado == ar.POR_CONFIRMAR, EventoAgenda.inicio >= desde))).scalar_one()
 
 
-# Lo pedido para una fecha ya pasada sigue en la lista una semana (para descartarlo o moverlo).
-DIAS_ATRAS_POR_CONFIRMAR = 7
+DIAS_ATRAS_POR_CONFIRMAR = acciones.DIAS_ATRAS_POR_CONFIRMAR
+
+
+async def _choques_de_solicitud(sesion: AsyncSession, e: EventoAgenda, d: dict) -> list[dict]:
+    """Lo que ya ocupa en la agenda confirmada la hora de una solicitud (`d`: su ficha)."""
+    v = VerificarEntrada(inicio=e.inicio, fin=e.fin, tipo=e.tipo, recurrencia=e.recurrencia, excluir_id=e.id,
+                         participantes=[ParticipanteEntrada(**{k: p[k] for k in ("usuario_id", "persona_id", "nombre", "rol", "confirmado")}) for p in d["participantes"]])
+    return (await verificar(v, None, sesion))["choques"]
 
 
 @router.get("/por-confirmar")
@@ -259,24 +387,22 @@ async def por_confirmar(
     """La lista «Por confirmar» (2026-10-18): lo solicitado (gremios, instituciones, documentos
     recibidos, lo detectado en un oficio) que aún no está en el calendario, por fecha, con lo que
     ya ocupa esa hora en la agenda confirmada. Desde ella se mueve, se confirma o se descarta."""
-    ahora = reglas.ahora_utc()
-    if descartadas:
-        cond = and_(EventoAgenda.estado == "descartado", EventoAgenda.actualizado_en >= ahora - timedelta(days=60))
-    else:
-        cond = and_(EventoAgenda.estado == ar.POR_CONFIRMAR, EventoAgenda.inicio >= ahora - timedelta(days=DIAS_ATRAS_POR_CONFIRMAR))
-    filas = list((await sesion.execute(select(EventoAgenda).where(cond).order_by(EventoAgenda.inicio).limit(300))).scalars().all())
-    datos = await svc.serializar_eventos(sesion, filas)
-    salida = []
-    for e in filas:
-        d = datos[e.id]
-        d["pasado"] = e.inicio < ahora
-        d["choques"] = []
-        if not descartadas and not e.todo_el_dia and not d["pasado"]:
-            v = VerificarEntrada(inicio=e.inicio, fin=e.fin, tipo=e.tipo, recurrencia=e.recurrencia, excluir_id=e.id,
-                                 participantes=[ParticipanteEntrada(**{k: p[k] for k in ("usuario_id", "persona_id", "nombre", "rol", "confirmado")}) for p in d["participantes"]])
-            d["choques"] = (await verificar(v, usuario, sesion))["choques"]
-        salida.append(d)
-    return {"eventos": salida, "total": len(salida)}
+    fichas = await acciones.por_confirmar(sesion, descartadas, lambda e, d: _choques_de_solicitud(sesion, e, d))
+    return {"eventos": fichas, "total": len(fichas)}
+
+
+class EnCalendarioEntrada(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=300)
+    puesta: bool = True
+
+
+@router.post("/por-confirmar/calendario")
+async def poner_en_calendario(datos: EnCalendarioEntrada, usuario: Usuario = Depends(usuario_actual),
+                              sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """Pone (o quita) en el calendario, como «por confirmar», las solicitudes marcadas en la lista (2026-11-24). Se ven
+    tenues y con su etiqueta, y salen en la imagen del día; lo demás no cambia. Lo que ya no está por confirmar se omite."""
+    _puede_escribir(usuario)
+    return {"ids": await acciones.poner_en_calendario(sesion, datos.ids, datos.puesta), "puesta": datos.puesta}
 
 
 @router.get("/feriados")
@@ -304,7 +430,8 @@ async def hoy(usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession =
         select(Tarea).where(Tarea.responsable_id == usuario.id, Tarea.estado.in_(reglas.ABIERTOS),
                             Tarea.vence_en.is_not(None), Tarea.vence_en < fin).order_by(Tarea.vence_en).limit(80)
     )).scalars().all()
-    datos = await svc.serializar_tareas(sesion, list(tareas))
+    ahora = reglas.ahora_utc()
+    datos = await svc.serializar_tareas(sesion, [t for t in tareas if not reglas.ya_paso(t, ahora, tz)])
     datos.sort(key=reglas.orden_lista)
     return {"fecha": d.isoformat(), "eventos": ocs, "choques": cruces, "tareas": datos, "por_confirmar": await _cuantos_por_confirmar(sesion)}
 
@@ -423,6 +550,20 @@ def _casar_participante(nombre: str, equipo: list[dict], personas: list[dict]) -
     if len(del_directorio) == 1:
         p = del_directorio[0]
         return {"usuario_id": None, "persona_id": p["id"], "nombre": p["nombre"], "rol": "invitado", "confirmado": False}
+    if del_equipo or del_directorio:
+        return None   # varios: no se adivina
+    # Sin nadie por lo escrito tal cual: el criterio común de la plataforma (`tiqsi.nombres_de_persona`, 2026-11-12), que
+    # tolera el orden y alguna palabra de menos («Quispe Rojas, Ana» = «Ana María Quispe Rojas»), si casa con UNO solo.
+    try:
+        from tiqsi.nombres_de_persona import casar
+    except ImportError:
+        return None
+    u = casar(nombre, equipo, lambda x: x["nombre_completo"])
+    if u is not None:
+        return {"usuario_id": u["id"], "persona_id": None, "nombre": u["nombre_completo"] or u["usuario"], "rol": "acompana", "confirmado": False}
+    p = casar(nombre, personas, lambda x: x["nombre"])
+    if p is not None:
+        return {"usuario_id": None, "persona_id": p["id"], "nombre": p["nombre"], "rol": "invitado", "confirmado": False}
     return None
 
 
@@ -438,66 +579,18 @@ async def ver(eid: int, usuario: Usuario = Depends(usuario_actual), sesion: Asyn
 
 
 async def _poner_participantes(sesion: AsyncSession, e: EventoAgenda, lista: list[ParticipanteEntrada], quien: Usuario) -> None:
-    anteriores = {p.usuario_id for p in (await sesion.execute(
-        select(EventoParticipante).where(EventoParticipante.evento_id == e.id)
-    )).scalars().all() if p.usuario_id}
-    await sesion.execute(delete(EventoParticipante).where(EventoParticipante.evento_id == e.id))
-    vistas: set[str] = set()
-    for p in lista[:60]:
-        clave = _clave_participante(p)
-        if clave in vistas:
-            continue
-        vistas.add(clave)
-        if p.usuario_id and await svc.identidad.cuenta(p.usuario_id) is None:
-            raise HTTPException(422, "Un participante no es una cuenta del sistema.")
-        if p.persona_id:
-            directorio = opcional("personas.v1")
-            if directorio is None or not await directorio.existe(p.persona_id):
-                raise HTTPException(422, "Un participante no está en el directorio.")
-        sesion.add(EventoParticipante(evento_id=e.id, usuario_id=p.usuario_id, persona_id=p.persona_id,
-                                      nombre=p.nombre.strip()[:200], rol=p.rol, confirmado=p.confirmado))
-        if p.usuario_id and p.usuario_id not in anteriores:
-            cuando = e.inicio.astimezone(svc.zona()).strftime("%d/%m %H:%M") if not e.todo_el_dia else e.inicio.astimezone(svc.zona()).strftime("%d/%m")
-            salida.avisar(sesion, p.usuario_id, f"Agenda: lo incluyeron en «{e.titulo[:150]}» ({cuando})", "agenda",
-                          evitar=quien.id, destino=f"evento:{e.id}")
+    with acciones.como_http():
+        await acciones.poner_participantes(sesion, e, lista, quien)
 
 
-def _aplicar(e: EventoAgenda, datos: EventoEntrada) -> None:
-    tz = svc.zona()
-    inicio_antes = e.inicio
-    inicio = _con_zona(datos.inicio)
-    fin = _con_zona(datos.fin) if datos.fin else None
-    if datos.todo_el_dia:
-        inicio = datetime.combine(inicio.astimezone(tz).date(), time(0), tz)
-        fin = datetime.combine(fin.astimezone(tz).date(), time(0), tz) if fin else None
-    e.titulo = datos.titulo.strip()
-    e.descripcion = datos.descripcion
-    e.tipo, e.estado, e.modalidad = datos.tipo, datos.estado, datos.modalidad
-    e.inicio, e.fin, e.todo_el_dia = inicio, fin, datos.todo_el_dia
-    e.lugar = datos.lugar.strip()[:300]
-    e.enlace = datos.enlace.strip()
-    e.recurrencia = ar.limpiar_recurrencia(datos.recurrencia)
-    e.responsable_id = datos.responsable_id
-    if datos.recordatorio_minutos is not None and datos.recordatorio_minutos < 0:
-        datos.recordatorio_minutos = None
-    if e.recordatorio_minutos != datos.recordatorio_minutos or inicio_antes != e.inicio:
-        e.recordatorio_avisado_en = None  # un cambio de hora o de aviso vuelve a avisar
-    e.recordatorio_minutos = datos.recordatorio_minutos
+_aplicar = acciones.aplicar_evento
 
 
 @router.post("/eventos")
 async def crear(datos: EventoEntrada, usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
-    _puede_escribir(usuario)
-    _validar(datos)
-    e = EventoAgenda(creado_por=usuario.id, actualizado_por=usuario.id, excepciones=[])
-    _aplicar(e, datos)
-    sesion.add(e)
-    await sesion.flush()
-    await _poner_participantes(sesion, e, datos.participantes, usuario)
-    await svc.poner_vinculos(sesion, f"evento:{e.id}", datos.vinculos, usuario.id)
-    await svc.anunciar_evento(sesion, e, usuario)
-    await sesion.commit()
-    return (await svc.serializar_eventos(sesion, [e]))[e.id]
+    with acciones.como_http():
+        acciones.puede_escribir(usuario)
+        return await acciones.crear_evento(sesion, datos, usuario)
 
 
 @router.put("/eventos/{eid}")
@@ -511,15 +604,28 @@ async def cambiar(eid: int, datos: EventoEntrada, usuario: Usuario = Depends(usu
     if datos.version is not None and datos.version != e.version:
         raise HTTPException(409, {"codigo": "evento_modificado", "mensaje": "Otra persona cambió este evento: se recargó la versión vigente."})
     era_solicitud = not ar.en_calendario(e.estado)
+    estado_antes, inicio_antes = e.estado, e.inicio
+    origen = f"evento:{e.id}"
+    vinculos_antes = set((await svc.vinculos_de(sesion, [origen])).get(origen, []))
     _aplicar(e, datos)
     e.version += 1
     e.actualizado_por = usuario.id
+    # Cancelado, descartado o con otra fecha desde la ficha: el mismo hecho que la orden del bot (2026-11-12).
+    # Confirmar moviendo la fecha es confirmar: lo cuenta `evento.creado`, con la fecha nueva (2026-11-24).
+    confirmada = era_solicitud and ar.en_calendario(e.estado)
+    emitido = svc.emitir_cambio_evento(sesion, e, estado_antes, None if confirmada else inicio_antes, usuario)
     await _poner_participantes(sesion, e, datos.participantes, usuario)
-    await svc.poner_vinculos(sesion, f"evento:{e.id}", datos.vinculos, usuario.id)
+    await svc.poner_vinculos(sesion, origen, datos.vinculos, usuario.id)
     if era_solicitud:
-        await svc.anunciar_evento(sesion, e, usuario)  # confirmado desde la ficha
+        # Confirmado desde la ficha.
+        await svc.anunciar_evento(sesion, e, usuario, clave=f"evento:{e.id}:creado:v{e.version}" if confirmada else None)
+    else:
+        # Un recibido que pedía agendar y se vincula al editar lo que ya estaba: como `vincular` (2026-11-09).
+        await svc.anunciar_recibidos(sesion, e, usuario, [d.strip() for d in datos.vinculos if d.strip() not in vinculos_antes],
+                                     solo_para_agendar=True)
     await sesion.commit()
-    await svc.propagar(f"evento:{e.id}")
+    if emitido not in svc.LOS_PONE_AL_DIA_EL_ANFITRION:
+        await svc.propagar(f"evento:{e.id}")
     await sesion.refresh(e)
     return (await svc.serializar_eventos(sesion, [e]))[e.id]
 
@@ -542,6 +648,10 @@ async def vincular(eid: int, datos: VincularEntrada, usuario: Usuario = Depends(
     actuales = (await svc.vinculos_de(sesion, [origen])).get(origen, [])
     await svc.poner_vinculos(sesion, origen, [*actuales, datos.destino.strip()], usuario.id)
     e.actualizado_por = usuario.id
+    if datos.destino.strip() not in actuales:
+        # El recibido que pedía agendar y se vincula a lo que ya estaba en la agenda: pasó a la agenda (2026-11-09). Un
+        # recibido que solo lo cita o le da seguimiento, no.
+        await svc.anunciar_recibidos(sesion, e, usuario, [datos.destino.strip()], solo_para_agendar=True)
     await sesion.commit()
     return (await svc.serializar_eventos(sesion, [e]))[e.id]
 
@@ -566,23 +676,71 @@ async def omitir(eid: int, datos: OmitirEntrada, usuario: Usuario = Depends(usua
     return {"ok": True, "excepciones": e.excepciones}
 
 
+@router.post("/eventos/{eid}/ocurrencia")
+async def ocurrencia(eid: int, datos: OcurrenciaEntrada, usuario: Usuario = Depends(usuario_actual),
+                     sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """Pone lo de UNA fecha de una serie, sin tocar las demás (2026-11-11, Edison: «el responsable… cada día se cambia
+    manualmente»): su responsable, su título (el de su sesión, con su número), su agenda o su estado (2026-11-24; con
+    `alcance` «siguientes», el de esa fecha y las que siguen). Lo que no viaja se conserva;
+    None o "" lo quita (vuelve a lo de la serie, `minka/ocurrencias.py`). Es una edición: sube la versión y pone al día
+    los avisos del chat que la muestran."""
+    _puede_escribir(usuario)
+    e = await sesion.get(EventoAgenda, eid)
+    if e is None:
+        raise HTTPException(404, "El evento no existe.")
+    if not e.recurrencia:
+        raise HTTPException(422, "Solo una serie tiene fechas propias; un evento único se edita en su ficha.")
+    if datos.version is not None and datos.version != e.version:
+        raise HTTPException(409, {"codigo": "evento_modificado", "mensaje": "Otra persona cambió este evento: se recargó la versión vigente."})
+    try:
+        fecha = date.fromisoformat(datos.fecha[:10]).isoformat()
+    except ValueError:
+        raise HTTPException(422, "Fecha AAAA-MM-DD.")
+    cambios = {k: getattr(datos, k) for k in oc.CAMPOS if k in datos.model_fields_set}
+    if "responsable_id" in cambios and cambios["responsable_id"]:
+        with acciones.como_http():
+            await acciones.responsable_valido(cambios["responsable_id"])
+    nuevas = oc.poner(e.ocurrencias, fecha, cambios)
+    estado_antes = oc.estado_en(nuevas, fecha, e.estado)
+    if datos.estado:
+        if e.estado not in oc.ESTADOS:
+            raise HTTPException(422, "La serie está por confirmar: confírmela antes de cambiar el estado de una fecha.")
+        if datos.estado not in oc.ESTADOS or datos.alcance not in oc.ALCANCES:
+            raise HTTPException(422, "Estado o alcance desconocido.")
+        nuevas = oc.poner_estado(nuevas, fecha, datos.estado, datos.alcance, e.estado)
+    if nuevas != (e.ocurrencias or {}):
+        e.ocurrencias = nuevas
+        e.version += 1
+        e.actualizado_por = usuario.id
+        contado = svc.emitir_estado_en_serie(sesion, e, fecha, estado_antes, oc.estado_en(nuevas, fecha, e.estado), datos.alcance, usuario)
+        await sesion.commit()
+        if not contado:
+            await svc.propagar(f"evento:{e.id}")
+        await sesion.refresh(e)
+    return (await svc.serializar_eventos(sesion, [e]))[e.id]
+
+
 @router.post("/eventos/{eid}/confirmar")
 async def confirmar(eid: int, usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
     """Un clic para dar por buena una SOLICITUD (por confirmar, o descartada que se recupera):
     pasa al calendario sin reenviar el evento entero (2026-10-08, desde el visor del documento;
     2026-10-18, desde la lista «Por confirmar»). Entonces la cuenta el tema «Agenda» del chat."""
-    _puede_escribir(usuario)
-    e = await sesion.get(EventoAgenda, eid)
-    if e is None:
-        raise HTTPException(404, "El evento no existe.")
-    if not ar.en_calendario(e.estado):
-        e.estado = "confirmado"
-        e.version += 1
-        e.actualizado_por = usuario.id
-        await svc.anunciar_evento(sesion, e, usuario)
-        await sesion.commit()
-        await sesion.refresh(e)
-    return (await svc.serializar_eventos(sesion, [e]))[e.id]
+    with acciones.como_http():
+        acciones.puede_escribir(usuario)
+        return await acciones.confirmar_evento(sesion, await acciones.evento(sesion, eid), usuario)
+
+
+class EstadoEntrada(BaseModel):
+    estado: str
+
+
+@router.post("/eventos/{eid}/estado")
+async def cambiar_estado(eid: int, datos: EstadoEntrada, usuario: Usuario = Depends(usuario_actual),
+                         sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """Cambia SOLO el estado, desde la tarjeta del calendario (2026-11-24): lo demás no viaja ni se toca."""
+    with acciones.como_http():
+        acciones.puede_escribir(usuario)
+        return await acciones.cambiar_estado_evento(sesion, await acciones.evento(sesion, eid), datos.estado, usuario)
 
 
 class ReprogramarEntrada(BaseModel):
@@ -596,30 +754,9 @@ class ReprogramarEntrada(BaseModel):
 async def reprogramar(eid: int, datos: ReprogramarEntrada, usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
     """Cambia SOLO la fecha y la hora (el diputado suele moverlas, 2026-10-18): lo demás no viaja
     ni se toca. Un fin sin enviar conserva la duración que tenía."""
-    _puede_escribir(usuario)
-    e = await sesion.get(EventoAgenda, eid)
-    if e is None:
-        raise HTTPException(404, "El evento no existe.")
-    if datos.version is not None and datos.version != e.version:
-        raise HTTPException(409, {"codigo": "evento_modificado", "mensaje": "Otra persona cambió este evento: se recargó la versión vigente."})
-    tz = svc.zona()
-    inicio = _con_zona(datos.inicio)
-    duracion = (e.fin - e.inicio) if e.fin and not e.todo_el_dia else None
-    fin = _con_zona(datos.fin) if datos.fin else (inicio + duracion if duracion and not datos.todo_el_dia else None)
-    if datos.todo_el_dia:
-        inicio = datetime.combine(inicio.astimezone(tz).date(), time(0), tz)
-        fin = datetime.combine(fin.astimezone(tz).date(), time(0), tz) if fin else None
-    if fin is not None and fin < inicio:
-        raise HTTPException(422, "El fin no puede ser anterior al inicio.")
-    if e.inicio != inicio:
-        e.recordatorio_avisado_en = None
-    e.inicio, e.fin, e.todo_el_dia = inicio, fin, datos.todo_el_dia
-    e.version += 1
-    e.actualizado_por = usuario.id
-    await sesion.commit()
-    await svc.propagar(f"evento:{e.id}")
-    await sesion.refresh(e)
-    return (await svc.serializar_eventos(sesion, [e]))[e.id]
+    with acciones.como_http():
+        acciones.puede_escribir(usuario)
+        return await acciones.reprogramar_evento(sesion, await acciones.evento(sesion, eid), datos, usuario)
 
 
 @router.post("/eventos/{eid}/descartar")
@@ -627,21 +764,9 @@ async def descartar(eid: int, usuario: Usuario = Depends(usuario_actual), sesion
     """«No se hará» para una solicitud (2026-10-18): queda como descartada, con su historia y sus
     vínculos (el recibido del gremio sigue diciendo qué se pidió), fuera de la lista y del
     calendario. Lo detectado en un documento no vuelve a proponerse."""
-    _puede_escribir(usuario)
-    e = await sesion.get(EventoAgenda, eid)
-    if e is None:
-        raise HTTPException(404, "El evento no existe.")
-    if e.estado != ar.POR_CONFIRMAR:
-        raise HTTPException(422, "Solo se descarta lo que está por confirmar; un evento confirmado se cancela.")
-    e.estado = "descartado"
-    e.version += 1
-    e.actualizado_por = usuario.id
-    if e.origen == "detectado" and e.externo_id:
-        await agenda_detectada.descartar_evento(sesion, e)
-    await sesion.commit()
-    await svc.propagar(f"evento:{e.id}")  # los mensajes del chat sobre el evento, al día (2026-10-18)
-    await sesion.refresh(e)
-    return (await svc.serializar_eventos(sesion, [e]))[e.id]
+    with acciones.como_http():
+        acciones.puede_escribir(usuario)
+        return await acciones.descartar_evento(sesion, await acciones.evento(sesion, eid), usuario)
 
 
 class ParecidoEntrada(BaseModel):
@@ -674,6 +799,9 @@ async def eliminar(eid: int, usuario: Usuario = Depends(usuario_actual), sesion:
     if e.origen == "detectado" and e.externo_id:
         await agenda_detectada.descartar_evento(sesion, e)
     await svc.quitar_vinculos(sesion, f"evento:{e.id}")
+    ajuste = await _ajuste_sr(sesion)   # sus fechas reactivadas en la Semana de representación se van con él
+    if any(r.startswith(f"{e.id}:") for r in ajuste["reactivadas"]):
+        await _guardar_ajuste_sr(sesion, {**ajuste, "reactivadas": [r for r in ajuste["reactivadas"] if not r.startswith(f"{e.id}:")]})
     await sesion.delete(e)
     await sesion.commit()
     return {"ok": True}
@@ -691,10 +819,40 @@ async def _ics(sesion: AsyncSession, u: Usuario, solo_mias: bool, con_tareas: bo
         ids = select(EventoParticipante.evento_id).where(EventoParticipante.usuario_id == u.id)
         consulta = consulta.where(or_(EventoAgenda.id.in_(ids), EventoAgenda.responsable_id == u.id))
     eventos = (await sesion.execute(consulta.order_by(EventoAgenda.inicio).limit(3000))).scalars().all()
+    # Lo omitido por la Semana de representación sale también del calendario externo (una fecha más que no se realiza).
+    dias, ajuste = {}, ar.ajuste_sr(None)
+    if any(ar.es_ordinaria(e.tipo, e.recurrencia, e.titulo) for e in eventos):
+        dias = await _dias_sr(sesion, ahora - timedelta(days=120), ahora + VENTANA_MAXIMA)
+        ajuste = await _ajuste_sr(sesion) if dias else ajuste
+
+    def inactivas(e: EventoAgenda) -> set[str]:
+        """Las fechas de la serie que no se realizan por su estado (2026-11-24): salen también del calendario externo."""
+        if not e.recurrencia or not oc.tiene_estados(e.ocurrencias):
+            return set()
+        fechas = (i.astimezone(tz).date().isoformat() for i, _f in _ocurrencias(e, ahora - timedelta(days=120), ahora + VENTANA_MAXIMA))
+        return {f for f in fechas if oc.estado_en(e.ocurrencias, f, e.estado) in ar.INACTIVOS}
+
+    def excepciones_de(e: EventoAgenda) -> list[str]:
+        fuera = inactivas(e)
+        return sorted(set(excepciones(e) or []) | fuera) if fuera else excepciones(e)
+
+    def estado_de(e: EventoAgenda) -> str:
+        # Una serie suspendida con fechas que sí van: las que no, son excepciones; ella, confirmada.
+        return "confirmado" if e.recurrencia and e.estado in ar.INACTIVOS and oc.tiene_estados(e.ocurrencias) else e.estado
+
+    def excepciones(e: EventoAgenda) -> list[str]:
+        r = ar.limpiar_recurrencia(e.recurrencia) if dias and e.recurrencia else None
+        if r is None:
+            return e.excepciones
+        semana = set(r["dias"] or [e.inicio.astimezone(tz).weekday()])   # solo los días en que la serie se repite
+        omitidas = [f for f in dias if date.fromisoformat(f).weekday() in semana
+                    and ar.en_semana(e.id, e.tipo, e.recurrencia, f, dias, ajuste, e.titulo)[1]]
+        return sorted(set(e.excepciones or []) | set(omitidas))
+
     filas = [
         {"uid": f"evento-{e.id}", "titulo": e.titulo, "descripcion": e.descripcion, "lugar": e.lugar, "enlace": e.enlace,
          "inicio": e.inicio, "fin": e.fin, "todo_el_dia": e.todo_el_dia, "recurrencia": e.recurrencia,
-         "excepciones": e.excepciones, "estado": e.estado, "tipo": e.tipo, "actualizado": e.actualizado_en}
+         "excepciones": excepciones_de(e), "estado": estado_de(e), "tipo": e.tipo, "actualizado": e.actualizado_en}
         for e in eventos
     ]
     if con_tareas:
@@ -733,15 +891,10 @@ async def suscripcion(
     token: str = Query(min_length=20, max_length=80), solo_mias: bool = False, tareas: bool = False,
     sesion: AsyncSession = Depends(obtener_sesion_minka),
 ) -> Response:
-    fila = (await sesion.execute(select(AgendaToken).where(AgendaToken.token == token))).scalar_one_or_none()
-    if fila is None:
+    hallada = await svc.cuenta_por_token(sesion, token)
+    if hallada is None:
         raise HTTPException(404, "Dirección de calendario desconocida o revocada.")
-    c = await svc.identidad.cuenta(fila.usuario_id)
-    if c is None or not c["activo"]:
-        raise HTTPException(404, "Dirección de calendario desconocida o revocada.")
-    u = SimpleNamespace(**c)
-    texto = await _ics(sesion, u, solo_mias, tareas)
-    fila.usado_en = reglas.ahora_utc()
+    texto = await _ics(sesion, SimpleNamespace(**hallada[1]), solo_mias, tareas)
     await sesion.commit()
     return _respuesta_ics(texto, False)
 

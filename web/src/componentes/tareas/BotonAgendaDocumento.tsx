@@ -7,6 +7,10 @@
  * servicios/agenda_detectada.py), el icono se marca y late; un clic muestra cada fecha
  * propuesta con «Confirmar» y «Descartar», y sigue ofreciendo «Crear tarea» como antes
  * (BotonCrearTarea). Sin fechas propuestas es el mismo botón de siempre.
+ *
+ * Al lado, «Agendar» (2026-10-31, Edison: «otro botón igual para agendar una reunión o un evento»): la ficha de evento
+ * nuevo ya VINCULADA al documento, o el resultado del prompt de agenda con el mismo vínculo. Lo agendado así es la
+ * reunión que nombra el mensaje de envío del documento.
  */
 import { useCallback, useEffect, useState } from 'react'
 import Badge from '@mui/material/Badge'
@@ -23,9 +27,12 @@ import Typography from '@mui/material/Typography'
 import { keyframes } from '@mui/system'
 import AddTaskIcon from '@mui/icons-material/AddTask'
 import EventOutlinedIcon from '@mui/icons-material/EventOutlined'
+import EditCalendarOutlinedIcon from '@mui/icons-material/EditCalendarOutlined'
 import { useNavigate } from 'react-router'
-import { api } from '@qillqa/tiqsi'
+import { api, ElegirEntrada, hay } from '@qillqa/tiqsi'
 import DialogoTarea from './DialogoTarea'
+import DialogoEvento from './DialogoEvento'
+import DialogoPegarAgenda from './DialogoPegarAgenda'
 import { puedeEscribir, type EventoAgenda } from './tipos'
 import { moduloActivo } from './apoyo'
 
@@ -52,6 +59,9 @@ export default function BotonAgendaDocumento({ documentoId, texto, recarga, alAv
   const [ancla, setAncla] = useState<HTMLElement | null>(null)
   const [propuestos, setPropuestos] = useState<EventoAgenda[]>([])
   const [tarea, setTarea] = useState(false)
+  const [anclaAgendar, setAnclaAgendar] = useState<HTMLElement | null>(null)
+  const [evento, setEvento] = useState(false)
+  const [pegarAgenda, setPegarAgenda] = useState(false)
   // Con Tareas y Agenda apagado (2026-10-18) no hay a dónde llevar la fecha.
   const escribe = puedeEscribir() && moduloActivo('tareas')
 
@@ -91,6 +101,9 @@ export default function BotonAgendaDocumento({ documentoId, texto, recarga, alAv
   }
 
   const n = propuestos.length
+  const vinculo = { id: `doc:${documentoId}`, texto }
+  // Formulario o resultado del prompt (fase 9.5), como «Crear tarea»; sola, directo al formulario.
+  const agendar = (ancla: HTMLElement) => (hay('ElegirEntrada') ? setAnclaAgendar(ancla) : setEvento(true))
   return (
     <>
       <Tooltip title={n ? `${n === 1 ? 'Una fecha' : `${n} fechas`} del documento por confirmar en la agenda` : `Crear una tarea vinculada a ${texto}`}>
@@ -100,9 +113,14 @@ export default function BotonAgendaDocumento({ documentoId, texto, recarga, alAv
           onClick={(ev) => (n ? setAncla(ev.currentTarget) : setTarea(true))}
           sx={n ? { color: 'primary.main', animation: `${latido} 1.6s ease-in-out 3` } : undefined}
         >
-          <Badge color="primary" badgeContent={n} invisible={!n} sx={{ '& .MuiBadge-badge': { fontSize: 10, height: 16, minWidth: 16 } }}>
+          <Badge color="primary" badgeContent={n} invisible={!n} sx={{ '& .MuiBadge-badge': { fontSize: 11, height: 16, minWidth: 16 } }}>
             <AddTaskIcon fontSize="small" />
           </Badge>
+        </IconButton>
+      </Tooltip>
+      <Tooltip title={`Agendar una reunión o un evento vinculado a ${texto}`}>
+        <IconButton size="small" aria-label="Agendar vinculado al documento" onClick={(ev) => agendar(ev.currentTarget)}>
+          <EditCalendarOutlinedIcon fontSize="small" />
         </IconButton>
       </Tooltip>
       <Menu anchorEl={ancla} open={Boolean(ancla)} onClose={() => setAncla(null)} slotProps={{ paper: { sx: { maxWidth: 360 } } }}>
@@ -129,13 +147,27 @@ export default function BotonAgendaDocumento({ documentoId, texto, recarga, alAv
           <ListItemIcon><EventOutlinedIcon fontSize="small" /></ListItemIcon>
           <ListItemText primary="Ver en la agenda" />
         </MenuItem>
+        <MenuItem onClick={() => { setAncla(null); setEvento(true) }}>
+          <ListItemIcon><EditCalendarOutlinedIcon fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Agendar otra fecha" />
+        </MenuItem>
         <MenuItem onClick={() => { setAncla(null); setTarea(true) }}>
           <ListItemIcon><AddTaskIcon fontSize="small" /></ListItemIcon>
           <ListItemText primary="Crear una tarea" />
         </MenuItem>
       </Menu>
       {tarea && (
-        <DialogoTarea abierto inicial={{ vinculos: [{ id: `doc:${documentoId}`, texto }] }} alCerrar={() => setTarea(false)} />
+        <DialogoTarea abierto inicial={{ vinculos: [vinculo] }} alCerrar={() => setTarea(false)} />
+      )}
+      <ElegirEntrada ancla={anclaAgendar} alCerrar={() => setAnclaAgendar(null)} tipo="agenda-actividades"
+        alManual={() => setEvento(true)} alPrompt={() => setPegarAgenda(true)} />
+      {evento && (
+        <DialogoEvento abierto inicial={{ vinculos: [vinculo] }} alCerrar={() => { setEvento(false); cargar() }}
+          alPegar={() => { setEvento(false); setPegarAgenda(true) }}
+          alCrear={() => alAvisar?.('success', 'Agendado y vinculado al documento.')} />
+      )}
+      {pegarAgenda && (
+        <DialogoPegarAgenda abierto vinculos={[vinculo.id]} alCerrar={() => { setPegarAgenda(false); cargar() }} />
       )}
     </>
   )

@@ -18,9 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tiqsi.modulo import Perezosa, opcional
 from tiqsi.puertos import Usuario
 
-from minka.modelos import EventoAgenda, EventoParticipante, ListaTareas, Tarea, VinculoMinka
+from minka.modelos import AgendaToken, EventoAgenda, EventoParticipante, ListaTareas, Tarea, VinculoMinka
 from minka.config import config
 from minka import eventos as salida
+from minka import agenda_reglas as ar
+from minka import ocurrencias as oc
 from minka import tareas_reglas as reglas
 
 log = logging.getLogger("qillqa.tareas")
@@ -143,6 +145,21 @@ async def nombres_usuarios(sesion: AsyncSession, ids: set[int]) -> dict[int, str
     return {c["id"]: c["nombre_completo"] for c in await identidad.cuentas() if c["id"] in ids}
 
 
+async def cuenta_por_token(sesion: AsyncSession, token: str) -> tuple[AgendaToken, dict] | None:
+    """La dirección secreta de una persona (la del calendario, que sirve también a «mis tareas» en JSON) → su fila y
+    su cuenta activa, o None. Marca el uso; el commit es de quien llama."""
+    if not token:
+        return None
+    fila = (await sesion.execute(select(AgendaToken).where(AgendaToken.token == token))).scalar_one_or_none()
+    if fila is None:
+        return None
+    c = await identidad.cuenta(fila.usuario_id)
+    if c is None or not c["activo"]:
+        return None
+    fila.usado_en = reglas.ahora_utc()
+    return fila, c
+
+
 # --- serialización -------------------------------------------------------------------------
 
 
@@ -165,6 +182,7 @@ async def serializar_tareas(sesion: AsyncSession, tareas: list[Tarea]) -> list[d
     salida = []
     for t in tareas:
         lst = listas.get(t.lista_id) if t.lista_id else None
+        vencida, pasada = reglas.vencida_o_pasada(t, ahora, tz)
         salida.append({
             "id": t.id,
             "titulo": t.titulo,
@@ -172,14 +190,17 @@ async def serializar_tareas(sesion: AsyncSession, tareas: list[Tarea]) -> list[d
             "estado": t.estado,
             "prioridad": t.prioridad,
             "importante": bool(t.importante),
-            "cuadrante": reglas.cuadrante(t.vence_en, t.prioridad, bool(t.importante), ahora),
+            "cuadrante": reglas.cuadrante(None if pasada else t.vence_en, t.prioridad, bool(t.importante), ahora),
             "responsable_id": t.responsable_id,
             "responsable": nombres_u.get(t.responsable_id or 0, ""),
             "vence_en": _iso(t.vence_en),
             "vence_fecha": t.vence_en.astimezone(tz).date().isoformat() if t.vence_en else None,
             "vence_hora": t.vence_en.astimezone(tz).strftime("%H:%M") if t.vence_en and t.con_hora else None,
             "con_hora": t.con_hora,
-            "vencida": reglas.vencida(t.vence_en, t.con_hora, t.estado, ahora, tz),
+            "vencida": vencida,
+            # Una reunión o un evento cuya fecha ya pasó: no está vencida (2026-11-24).
+            "pasada": pasada,
+            "actividad": reglas.es_actividad(t.titulo, t.origen or "", t.clase or ""),
             "lista_id": t.lista_id,
             "lista": lst.nombre if lst else "",
             "lista_color": lst.color if lst else "",
@@ -193,6 +214,8 @@ async def serializar_tareas(sesion: AsyncSession, tareas: list[Tarea]) -> list[d
             "entregable_texto": nombres_v.get(t.entregable, t.entregable),
             "vinculos": [{"id": d, "texto": nombres_v.get(d, d)} for d in vinc.get(f"tarea:{t.id}", [])],
             "origen": t.origen,
+            # A mano o creada por el sistema (2026-11-09): lo decide el servidor en un solo lugar.
+            "automatica": reglas.es_automatica(t.origen),
             "version": t.version,
             "creado_por": t.creado_por,
             "creado_por_nombre": nombres_u.get(t.creado_por or 0, ""),
@@ -246,6 +269,8 @@ async def serializar_eventos(sesion: AsyncSession, eventos: list[EventoAgenda]) 
             "enlace": e.enlace,
             "recurrencia": e.recurrencia,
             "excepciones": e.excepciones or [],
+            # Lo que cada ocurrencia de la serie tiene de suyo (2026-11-11): {"AAAA-MM-DD": {responsable_id, …}}.
+            "ocurrencias": getattr(e, "ocurrencias", None) or {},
             "responsable_id": e.responsable_id,
             "responsable": nombres_u.get(e.responsable_id or 0, ""),
             "participantes": part.get(e.id, []),
@@ -259,7 +284,12 @@ async def serializar_eventos(sesion: AsyncSession, eventos: list[EventoAgenda]) 
             "actualizado_por": e.actualizado_por,
             "actualizado_por_nombre": nombres_u.get(e.actualizado_por or 0, ""),
             "actualizado_en": _iso(e.actualizado_en),
+            # Una solicitud que se ve en el calendario como «por confirmar» (2026-11-24); lo confirmado no lo necesita.
+            "puesta_en_calendario": bool(getattr(e, "puesta_en_calendario", False)) and e.estado == ar.POR_CONFIRMAR,
             "recordatorio_minutos": e.recordatorio_minutos,
+            # Los que valen (2026-11-09): lista explícita, o None = los del tipo.
+            "recordatorios": ar.recordatorios_de(e.recordatorios, e.recordatorio_minutos),
+            "repeticion": ar.describir_recurrencia(e.recurrencia, e.inicio.astimezone(zona())) if e.recurrencia else "",
         }
         for e in eventos
     }
@@ -279,6 +309,88 @@ async def emitir_asignacion(sesion: AsyncSession, t: Tarea, quien: Usuario) -> N
                   clave=f"tarea:{t.id}:asignada:{t.responsable_id}", usuario_id=quien.id if quien else None)
 
 
+# Lo que una persona hace con una tarea o un evento, para las reglas de Qillqa (2026-11-12, «funciones que faltan en los
+# contratos»): la web y el bot pasan por `acciones`, que llama a estas, y así los dos lo cuentan igual. La clave lleva la
+# versión (o el comentario): completar, reabrir y volver a completar son tres hechos, no uno. Ninguna tiene regla de
+# fábrica que publique en el chat: el aviso «Agendado» que ya está en el tema lo pone al día `propagar` (otra fecha,
+# «Cancelado»), y un segundo mensaje lo repetiría.
+
+
+def _datos_tarea(t: Tarea) -> dict:
+    return {"titulo": t.titulo, "responsable_id": t.responsable_id, "creado_por": t.creado_por,
+            "vence": t.vence_en.isoformat() if t.vence_en else ""}
+
+
+def emitir_estado_tarea(sesion: AsyncSession, t: Tarea, anterior: str, quien: Usuario) -> str | None:
+    """`tarea.completada` al quedar hecha; `tarea.reabierta` al volver de hecha o cancelada a una columna abierta. Tras
+    subir la versión (va en la clave). → el tipo emitido, o None. Sin commit."""
+    if anterior == t.estado:
+        return None
+    datos, quien_id = {**_datos_tarea(t), "estado": t.estado, "estado_anterior": anterior}, quien.id if quien else None
+    # Cada tipo escrito en su llamada: la prueba de cableado de Qillqa los lee así (test_eventos_cableados).
+    if t.estado == "hecha":
+        salida.emitir(sesion, "tarea.completada", f"tarea:{t.id}", datos, clave=f"tarea:{t.id}:completada:v{t.version}",
+                      usuario_id=quien_id)
+        return "tarea.completada"
+    if anterior in reglas.CERRADOS and t.estado in reglas.ABIERTOS:
+        salida.emitir(sesion, "tarea.reabierta", f"tarea:{t.id}", datos, clave=f"tarea:{t.id}:reabierta:v{t.version}",
+                      usuario_id=quien_id)
+        return "tarea.reabierta"
+    return None
+
+
+def emitir_comentario(sesion: AsyncSession, t: Tarea, comentario_id: int, texto: str, quien: Usuario) -> None:
+    """`tarea.comentada`: el avance que una persona deja en la tarea (uno por comentario). Sin commit."""
+    salida.emitir(sesion, "tarea.comentada", f"tarea:{t.id}", {**_datos_tarea(t), "texto": texto[:500],
+                  "autor_id": quien.id if quien else None},
+                  clave=f"tarea:{t.id}:comentario:{comentario_id}", usuario_id=quien.id if quien else None)
+
+
+def emitir_cambio_evento(sesion: AsyncSession, e: EventoAgenda, estado_antes: str, inicio_antes, quien: Usuario) -> str | None:
+    """`evento.estado` (cambió de estado; si es cancelado, también `evento.cancelado`), `evento.descartado` (lo que no se
+    hará) o `evento.reprogramado` (otra fecha u hora de lo que sigue vivo). Tras subir la versión. → el tipo emitido, o
+    None. Con los de `LOS_PONE_AL_DIA_EL_ANFITRION`, quien llama no propaga."""
+    datos = {"titulo": e.titulo, "tipo": e.tipo, "inicio": e.inicio.isoformat() if e.inicio else "", "lugar": e.lugar or "",
+             "responsable_id": e.responsable_id, "estado": e.estado, "estado_anterior": estado_antes}
+    quien_id, entidad = quien.id if quien else None, f"evento:{e.id}"
+    if e.estado != estado_antes and e.estado == "descartado":
+        salida.emitir(sesion, "evento.descartado", entidad, datos, clave=f"{entidad}:descartado:v{e.version}", usuario_id=quien_id)
+        return "evento.descartado"
+    if e.estado != estado_antes and not (e.estado == "confirmado" and not ar.en_calendario(estado_antes)):
+        # Todo cambio de estado se cuenta (2026-11-24, Edison: «volver a mandar solo cuando se confirma o se cambia de
+        # estado»), salvo confirmar una solicitud (lo cuenta `evento.creado`) y descartar (no se manda nada).
+        if e.estado == "cancelado":
+            salida.emitir(sesion, "evento.cancelado", entidad, datos, clave=f"{entidad}:cancelado:v{e.version}", usuario_id=quien_id)
+        salida.emitir(sesion, "evento.estado", entidad, datos, clave=f"{entidad}:estado:v{e.version}", usuario_id=quien_id)
+        return "evento.estado"
+    if inicio_antes is not None and e.inicio != inicio_antes and e.estado not in ar.INACTIVOS:
+        salida.emitir(sesion, "evento.reprogramado", entidad, {**datos, "inicio_anterior": inicio_antes.isoformat()},
+                      clave=f"{entidad}:reprogramado:v{e.version}", usuario_id=quien_id)
+        return "evento.reprogramado"
+    return None
+
+
+# Al recibirlos, Qillqa publica o retira el aviso y DESPUÉS pone al día lo demás que nombra la actividad: propagar aquí
+# editaba, con sus archivos, un aviso que se estaba retirando (2026-11-24).
+LOS_PONE_AL_DIA_EL_ANFITRION = ("evento.reprogramado", "evento.estado", "evento.descartado")
+
+
+def emitir_estado_en_serie(sesion: AsyncSession, e: EventoAgenda, fecha: str, antes: str, ahora: str, alcance: str,
+                              quien: Usuario) -> bool:
+    """`evento.estado` de UNA fecha de una serie (o de ella y las siguientes: `alcance`), con su fecha (2026-11-24); si es
+    cancelado, también `evento.cancelado`. Tras subir la versión. → si emitió."""
+    if antes == ahora:
+        return False
+    local = e.inicio.astimezone(zona())
+    inicio = datetime.combine(datetime.fromisoformat(fecha).date(), local.time(), zona())
+    datos = {"titulo": oc.sin_ordinal(e.titulo), "tipo": e.tipo, "inicio": inicio.isoformat(), "lugar": e.lugar or "",
+             "responsable_id": e.responsable_id, "estado": ahora, "estado_anterior": antes, "alcance": alcance, "ocurrencia": fecha}
+    for tipo in (("cancelado",) if ahora == "cancelado" else ()) + ("estado",):
+        salida.emitir(sesion, f"evento.{tipo}", f"evento:{e.id}", datos,
+                      clave=f"evento:{e.id}:{fecha}:{tipo}:v{e.version}", usuario_id=quien.id if quien else None)
+    return True
+
+
 async def recordatorios(sesion: AsyncSession) -> int:
     """Aviso en la campana del responsable de cada tarea abierta que vence en las próximas
     24 horas o ya venció, una vez al día por tarea (tipo `plazo`). Hace commit."""
@@ -294,71 +406,106 @@ async def recordatorios(sesion: AsyncSession) -> int:
     n = 0
     for t in tareas:
         destino = f"tarea:{t.id}"
-        if destino in recientes:
+        if destino in recientes or reglas.vencida_o_pasada(t, ahora, tz)[1]:
             continue
         local = t.vence_en.astimezone(tz)
         cuando = local.strftime("%d/%m %H:%M") if t.con_hora else local.strftime("%d/%m")
-        estado = "Venció" if reglas.vencida(t.vence_en, t.con_hora, t.estado, ahora, tz) else "Vence"
+        estado = "Venció" if reglas.vencida_o_pasada(t, ahora, tz)[0] else "Vence"
         salida.avisar(sesion, t.responsable_id, f"{estado} {cuando}: {t.titulo[:200]}", "plazo", destino=destino)
         n += 1
-    if n:
+    # «tarea.vencida» para las reglas de Qillqa (2026-11-12, auditoría de integraciones, pendiente 7): una vez por tarea y
+    # vencimiento, solo lo vencido en las últimas 48 horas.
+    por_contar = reglas.vencidas_por_contar(tareas, ahora, tz)
+    ya = await salida.claves_emitidas(sesion, "tarea.vencida", [c for _, c in por_contar])
+    contadas = 0
+    for t, clave in por_contar:
+        if clave in ya:
+            continue
+        salida.emitir(sesion, "tarea.vencida", f"tarea:{t.id}",
+                      {"titulo": t.titulo, "responsable_id": t.responsable_id, "vence": t.vence_en.isoformat()}, clave=clave)
+        contadas += 1
+    if n or contadas:
         await sesion.commit()
     return n
 
 
-# Minutos antes del inicio con que se avisa un evento si no fija los suyos (2026-10-12).
-MINUTOS_RECORDATORIO = {"pleno": 120, "comision": 120, "semana_representacion": 180, "medio": 60, "externa": 90, "despacho": 30, "otro": 60}
-# Un evento de todo el día se avisa la víspera a esta hora local.
-HORA_AVISO_TODO_EL_DIA = 18
+# Vienen de agenda_reglas (2026-11-09); se dejan aquí por quien los importe de este módulo.
+MINUTOS_RECORDATORIO = ar.MINUTOS_RECORDATORIO
+HORA_AVISO_TODO_EL_DIA = ar.HORA_AVISO_TODO_EL_DIA
 
 
 def momento_de_aviso(inicio: datetime, todo_el_dia: bool, tipo: str, minutos: int | None, tz) -> datetime | None:
-    """Cuándo toca avisar un evento: `inicio - minutos` (los del evento o los del tipo); la
-    víspera a las 18:00 si es de todo el día; None si `minutos == 0`. Pura."""
-    if minutos == 0:
-        return None
-    if todo_el_dia:
-        dia = inicio.astimezone(tz).date() - timedelta(days=1)
-        return datetime.combine(dia, datetime.min.time(), tz).replace(hour=HORA_AVISO_TODO_EL_DIA)
-    return inicio - timedelta(minutes=minutos if minutos is not None else MINUTOS_RECORDATORIO.get(tipo, 60))
+    """Cuándo toca avisar un evento con UN recordatorio (el campo viejo). Pura."""
+    momentos = ar.momentos_de_aviso(inicio, todo_el_dia, tipo, ar.recordatorios_de(None, minutos), tz)
+    return momentos[0][1] if momentos else None
+
+
+# Cuánto adelante se miran las ocurrencias: el recordatorio más lejano que ofrece la ficha (una semana) y un día.
+VENTANA_RECORDATORIOS = timedelta(days=8)
 
 
 async def recordatorios_eventos(sesion: AsyncSession) -> int:
-    """Aviso en la campana del responsable y de los participantes del equipo cuando llega el
-    momento de aviso de un evento activo (una vez por evento: `recordatorio_avisado_en`).
-    Solo eventos únicos (una serie se repite cada semana: su aviso queda para después). Hace commit."""
+    """Aviso en la campana del responsable y de los participantes del equipo, y el evento «evento.recordatorio» (que el
+    chat lleva al tema Agenda), cuando llega cada recordatorio de una ocurrencia de un evento confirmado. Desde el
+    2026-11-09: varios recordatorios por evento y también las series, por ocurrencia («<inicio>|<minutos>» en
+    `recordatorios_avisados`). Hace commit."""
     ahora = reglas.ahora_utc()
     tz = zona()
     eventos = (await sesion.execute(
         select(EventoAgenda).where(
             # Solo lo confirmado: una solicitud por confirmar no se recuerda (2026-10-18).
-            EventoAgenda.estado == "confirmado", EventoAgenda.recordatorio_avisado_en.is_(None),
-            EventoAgenda.recurrencia.is_(None), EventoAgenda.inicio >= ahora - timedelta(hours=1),
-            EventoAgenda.inicio <= ahora + timedelta(days=2),
+            # De una serie decide el estado de cada fecha (2026-11-24): la suspendida puede tener fechas que sí van.
+            (EventoAgenda.recurrencia.is_not(None) & EventoAgenda.estado.notin_(ar.SOLICITUD))
+            | ((EventoAgenda.estado == "confirmado") & (EventoAgenda.inicio >= ahora - timedelta(hours=1)) & (EventoAgenda.inicio <= ahora + VENTANA_RECORDATORIOS)),
         )
     )).scalars().all()
     n = 0
+    cambio = False
     for e in eventos:
-        cuando = momento_de_aviso(e.inicio, e.todo_el_dia, e.tipo, e.recordatorio_minutos, tz)
-        if cuando is None or cuando > ahora:
-            continue
-        local = e.inicio.astimezone(tz)
-        hora = "todo el día" if e.todo_el_dia else local.strftime("%H:%M")
-        texto = f"Recordatorio: {local.strftime('%d/%m')} {hora} · {e.titulo[:160]}" + (f" · {e.lugar[:60]}" if e.lugar else "")
-        destinatarios = {e.responsable_id} if e.responsable_id else set()
-        destinatarios |= set((await sesion.execute(
-            select(EventoParticipante.usuario_id).where(EventoParticipante.evento_id == e.id, EventoParticipante.usuario_id.is_not(None))
-        )).scalars().all())
-        if not destinatarios and e.creado_por:
-            destinatarios = {e.creado_por}
-        for uid in destinatarios:
-            salida.avisar(sesion, uid, texto, "agenda", destino=f"evento:{e.id}")
-        e.recordatorio_avisado_en = ahora
-        salida.emitir(sesion, "evento.recordatorio", f"evento:{e.id}",
-                      {"titulo": e.titulo, "tipo": e.tipo, "inicio": e.inicio.isoformat(), "lugar": e.lugar, "responsable_id": e.responsable_id},
-                      clave=f"evento:{e.id}:recordatorio:{e.inicio.isoformat()}")
-        n += 1
-    if n:
+        lista = ar.recordatorios_de(e.recordatorios, e.recordatorio_minutos)
+        avisados = set(e.recordatorios_avisados or [])
+        if not e.recurrencia and e.recordatorio_avisado_en is not None and not avisados:
+            continue  # avisado con la regla vieja (un solo recordatorio), antes de esta versión
+        nuevos: list[str] = []
+        for inicio, _fin in ar.ocurrencias(e.inicio, e.fin, e.recurrencia, e.excepciones, ahora - timedelta(hours=1),
+                                           ahora + VENTANA_RECORDATORIOS, tz):
+            if oc.estado_en(getattr(e, "ocurrencias", None) if e.recurrencia else None, inicio.astimezone(tz).date().isoformat(),
+                            e.estado) != "confirmado":
+                continue
+            toca, claves = ar.recordatorio_que_toca(ar.momentos_de_aviso(inicio, e.todo_el_dia, e.tipo, lista, tz), inicio,
+                                                     avisados, ahora)
+            nuevos += claves
+            if toca is None:
+                continue
+            minutos = toca[0]
+            local = inicio.astimezone(tz)
+            # De una serie, lo de ESTA fecha (2026-11-11): sin el ordinal ni el responsable de la primera sesión.
+            propio = oc.de_la_ocurrencia({"titulo": e.titulo, "recurrencia": e.recurrencia, "responsable_id": e.responsable_id},
+                                         local.date().isoformat(), e.inicio.astimezone(tz).date().isoformat(),
+                                         getattr(e, "ocurrencias", None))
+            titulo, responsable_id = propio["titulo"], propio["responsable_id"]
+            hora = "todo el día" if e.todo_el_dia else local.strftime("%H:%M")
+            texto = f"Recordatorio: {local.strftime('%d/%m')} {hora} · {titulo[:160]}" + (f" · {e.lugar[:60]}" if e.lugar else "")
+            destinatarios = {responsable_id} if responsable_id else set()
+            destinatarios |= set((await sesion.execute(
+                select(EventoParticipante.usuario_id).where(EventoParticipante.evento_id == e.id, EventoParticipante.usuario_id.is_not(None))
+            )).scalars().all())
+            if not destinatarios and e.creado_por:
+                destinatarios = {e.creado_por}
+            for uid in destinatarios:
+                salida.avisar(sesion, uid, texto, "agenda", destino=f"evento:{e.id}")
+            salida.emitir(sesion, "evento.recordatorio", f"evento:{e.id}",
+                          {"titulo": titulo, "tipo": e.tipo, "inicio": inicio.isoformat(), "lugar": e.lugar,
+                           "responsable_id": responsable_id, "minutos": minutos,
+                           "falta": ar.describir_recordatorio(minutos) if minutos >= 0 else "mañana",
+                           "repeticion": ar.describir_recurrencia(e.recurrencia, local) if e.recurrencia else ""},
+                          clave=f"evento:{e.id}:recordatorio:{inicio.isoformat()}:{minutos}")
+            n += 1
+        if nuevos:
+            e.recordatorios_avisados = (list(e.recordatorios_avisados or []) + nuevos)[-60:]
+            e.recordatorio_avisado_en = ahora
+            cambio = True
+    if n or cambio:
         await sesion.commit()
     return n
 
@@ -454,14 +601,71 @@ async def tarea_parecida(sesion: AsyncSession, titulo: str, fecha: str | None = 
             "parecido": round(puntaje, 2)}
 
 
-async def anunciar_evento(sesion: AsyncSession, e: EventoAgenda, usuario: Usuario | None) -> None:
+async def anunciar_evento(sesion: AsyncSession, e: EventoAgenda, usuario: Usuario | None, clave: str | None = None) -> None:
     """`evento.creado` (el tema «Agenda» del chat lo cuenta como «Agendado») solo cuando el evento
     está CONFIRMADO: una solicitud por confirmar se anuncia al confirmarla (2026-10-18). La clave
-    del evento del sistema es la del evento de la agenda: confirmar dos veces no lo repite."""
+    del evento del sistema es la del evento de la agenda: confirmar dos veces no lo repite. `clave` (2026-11-24): otra, para lo
+    que se confirma de nuevo tras descartarlo o volverlo a «por confirmar» (antes se contó y se retiró).
+
+    Desde el 2026-11-09 (Edison: «que todos los temas estén operativos al 100 %»), también:
+    - la SOLICITUD por confirmar, como `evento.solicitado` (el tema «Solicitudes de reunión»), una vez por evento;
+    - lo confirmado que salió de un recibido (vínculo `entrada:N`), como `entrada.agendada` (el tema «Atendidos ·
+      Agendados»), una vez por recibido y evento (`anunciar_recibidos`)."""
     from minka import agenda_reglas
 
+    quien = usuario.id if usuario else None
+    if e.estado == agenda_reglas.POR_CONFIRMAR:
+        salida.emitir(sesion, "evento.solicitado", f"evento:{e.id}", datos_solicitud(e),
+                      clave=f"evento:{e.id}:solicitado", usuario_id=quien)
+        return
     if not agenda_reglas.anunciable(e.estado):
         return
     salida.emitir(sesion, "evento.creado", f"evento:{e.id}",
                   {"titulo": e.titulo, "tipo": e.tipo, "inicio": e.inicio.isoformat(), "lugar": e.lugar,
-                   "responsable_id": e.responsable_id}, usuario_id=usuario.id if usuario else None)
+                   "responsable_id": e.responsable_id,
+                   "repeticion": ar.describir_recurrencia(e.recurrencia, e.inicio.astimezone(zona())) if e.recurrencia else ""},
+                  clave=clave, usuario_id=quien)
+    await anunciar_recibidos(sesion, e, usuario)
+
+
+def datos_solicitud(e: EventoAgenda) -> dict:
+    """Lo que cuenta `evento.solicitado` (redaccion_chat.solicitud_reunion de Qillqa): qué se pide, de qué tipo, cuándo
+    y dónde, y el detalle (quién convoca, cómo confirmar)."""
+    return {"titulo": e.titulo, "tipo": e.tipo, "tipo_nombre": ar.TIPOS.get(e.tipo, e.tipo), "inicio": e.inicio.isoformat(),
+            "lugar": e.lugar or "", "descripcion": e.descripcion or "", "todo_el_dia": bool(e.todo_el_dia)}
+
+
+def _entradas_de(destinos: list[str]) -> list[int]:
+    """Los recibidos («entrada:N») entre los vínculos, sin repetir y en su orden."""
+    return list(dict.fromkeys(int(d.split(":", 1)[1]) for d in destinos or []
+                              if d.startswith("entrada:") and d.split(":", 1)[1].isdigit()))
+
+
+async def anunciar_recibidos(sesion: AsyncSession, e: EventoAgenda, usuario: Usuario | None,
+                             destinos: list[str] | None = None, solo_para_agendar: bool = False) -> int:
+    """`entrada.agendada` por cada recibido vinculado a un evento CONFIRMADO: de él salió la actividad de la agenda
+    (2026-11-09). `destinos`: los vínculos que cuentan (por omisión, todos los del evento). `solo_para_agendar`: solo
+    los recibidos cuya atención es «agendar» (al vincular un evento que ya estaba: un recibido que solo lo cita o le da
+    seguimiento no «pasó a la agenda»). El asunto y el remitente, de la Mesa de Partes («recibidos.v1») si está. La
+    clave es por recibido y evento: el mismo hecho nunca dos veces. → cuántos emitió. Sin commit."""
+    from minka import agenda_reglas
+
+    if not agenda_reglas.anunciable(e.estado):
+        return 0
+    if destinos is None:
+        destinos = (await vinculos_de(sesion, [f"evento:{e.id}"])).get(f"evento:{e.id}", [])
+    ids = _entradas_de(destinos)
+    if not ids:
+        return 0
+    recibidos = opcional("recibidos.v1")
+    fichas = await recibidos.fichas(ids) if recibidos is not None else {}
+    if solo_para_agendar:
+        ids = [i for i in ids if (fichas.get(i) or {}).get("atencion") == "agendar"]
+    agendado = f"{e.titulo} · {e.inicio.astimezone(zona()):%d/%m/%Y}"
+    for i in ids:
+        f = fichas.get(i) or {}
+        salida.emitir(sesion, "entrada.agendada", f"entrada:{i}",
+                      {"asunto": f.get("asunto") or f.get("documento") or "", "remitente": f.get("remitente") or "",
+                       "agendado": agendado, "evento": f"evento:{e.id}"},
+                      clave=f"entrada:{i}:agendada:evento:{e.id}", usuario_id=usuario.id if usuario else None)
+    return len(ids)

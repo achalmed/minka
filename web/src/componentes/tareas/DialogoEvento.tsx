@@ -6,6 +6,11 @@
  * misma hora, alguien que no puede estar en dos sitios) y, si es nuevo, si ya hay uno parecido
  * ese día (2026-10-18: «Abrir» cambia la ficha a la del que ya está). Lo por confirmar no sale en
  * el calendario hasta confirmarlo. Al pie, en una línea tenue, quién lo creó y quién lo editó.
+ * 2026-11-13 (Edison, en el celular: «los formularios no se ajustan a la pantalla»): la cuadrícula es `minmax(0, 1fr)`,
+ * como la de la tarea; con la columna `auto`, un vínculo largo la ensanchaba y los campos salían por la derecha.
+ * «Qué» crece hacia abajo con el texto, sin guardar saltos.
+ * 2026-11-24: en una fecha de una serie, el estado es el de esa fecha (solo ella, o ella y las siguientes); el de la serie
+ * entera solo se toca abriéndola sin fecha.
  */
 import { useEffect, useRef, useState } from 'react'
 import Dialog from '@mui/material/Dialog'
@@ -32,12 +37,13 @@ import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import EventBusyOutlinedIcon from '@mui/icons-material/EventBusyOutlined'
 import ContentPasteOutlinedIcon from '@mui/icons-material/ContentPasteOutlined'
 import { api, confirmar, PALETA } from '@qillqa/tiqsi'
-import { buscarPersonas } from './apoyo'
+import { buscarPersonas, sinIntro, sinSaltos, UNA_LINEA_QUE_CRECE } from './apoyo'
 import { avisarCambio, mensajeError, useOpcionesAgenda } from './datos'
 import { DIAS_CORTOS, diaSemana, horaDe, isoDia } from './calendario'
 import SelectorVinculos from './SelectorVinculos'
 import AvisoParecido, { useParecido } from './AvisoParecido'
 import { lineaAutoria } from './organizar'
+import { ESTADOS_DE_FECHA, estadoDeFecha, type Alcance } from './estadoDeFecha'
 import type { EventoAgenda, Participante, Recurrencia, Vinculo } from './tipos'
 import { tituloAgenda } from './rotuloAgenda'
 
@@ -56,15 +62,44 @@ interface Borrador {
   lugar: string
   modalidad: string
   enlace: string
-  repetir: '' | 'semanal' | 'quincenal' | 'diaria'
+  repetir: Repetir
   dias: number[]
+  /** Personalizada: cada `intervalo` días, semanas, meses o años. */
+  intervalo: number
+  unidad: 'diaria' | 'semanal' | 'mensual' | 'anual'
+  /** Mensual personalizada: el mismo día, o el n-ésimo (o el último) día de la semana. */
+  modo_mes: 'dia' | 'posicion' | 'ultimo'
+  termina: 'nunca' | 'fecha' | 'veces'
   hasta: string
+  veces: number
   responsable_id: number | null
   participantes: Participante[]
   vinculos: Vinculo[]
-  /** '' = por omisión del tipo; '0' = sin recordatorio; minutos. */
-  recordatorio: string
+  /** Varios (2026-11-09): ['tipo'] = por omisión del tipo; ['ninguno']; o minutos ('1440', '60', '0' = a la hora). */
+  recordatorios: string[]
 }
+
+/** «Se repite» (2026-11-09, Edison: «me debe dar más opciones para un control mejor»). */
+type Repetir = '' | 'diaria' | 'laborables' | 'semanal' | 'quincenal' | 'mensual_dia' | 'mensual_pos' | 'mensual_ultimo' | 'anual' | 'personalizada'
+
+const DIAS_LARGOS = ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo']
+const MESES_LARGOS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
+const ORDINAL: Record<number, string> = { 1: 'primer', 2: 'segundo', 3: 'tercer', 4: 'cuarto', [-1]: 'último' }
+
+/** Qué número de su día de la semana es la fecha en su mes (1 a 4), y si además es el último. */
+function posicionEnElMes(fecha: string): { n: number; ultimo: boolean } {
+  const d = new Date(`${fecha}T12:00`)
+  const ultimo = new Date(d.getTime() + 7 * 86400000).getMonth() !== d.getMonth()
+  return { n: Math.min(4, Math.floor((d.getDate() - 1) / 7) + 1), ultimo }
+}
+
+/** Recordatorios que ofrece la ficha, en minutos antes (0 = a la hora). */
+const RECORDATORIOS: [string, string][] = [
+  ['0', 'A la hora'], ['5', '5 minutos antes'], ['10', '10 minutos antes'], ['15', '15 minutos antes'], ['30', '30 minutos antes'],
+  ['60', '1 hora antes'], ['120', '2 horas antes'], ['180', '3 horas antes'], ['1440', 'Un día antes'], ['2880', 'Dos días antes'],
+  ['10080', 'Una semana antes'],
+]
+const nombreRecordatorio = (v: string) => (v === 'tipo' ? 'Según el tipo' : v === 'ninguno' ? 'Sin recordatorio' : RECORDATORIOS.find(([m]) => m === v)?.[1] ?? `${v} min antes`)
 
 const masHora = (h: string, minutos: number) => {
   const [a, b] = h.split(':').map(Number)
@@ -73,22 +108,85 @@ const masHora = (h: string, minutos: number) => {
 }
 
 const nuevo = (fecha: string, hora: string): Borrador => ({
-  titulo: '', descripcion: '', tipo: 'despacho', estado: 'confirmado', fecha, hora, fecha_fin: fecha, hora_fin: masHora(hora, 60),
-  todo_el_dia: false, lugar: '', modalidad: 'presencial', enlace: '', repetir: '', dias: [diaSemana(new Date(`${fecha}T00:00`))], hasta: '',
-  responsable_id: null, participantes: [], vinculos: [], recordatorio: '',
+  // «Hasta» nace vacío (2026-12-02): antes se rellenaba con una hora más, y esa hora inventada salía en las imágenes
+  // que se comparten. Sin hora de fin, la agenda cuenta una hora para los choques y el ICS (`DURACION_POR_OMISION`).
+  titulo: '', descripcion: '', tipo: 'despacho', estado: 'confirmado', fecha, hora, fecha_fin: fecha, hora_fin: '',
+  todo_el_dia: false, lugar: '', modalidad: 'presencial', enlace: '', repetir: '', dias: [diaSemana(new Date(`${fecha}T00:00`))],
+  intervalo: 1, unidad: 'semanal', modo_mes: 'dia', termina: 'nunca', hasta: '', veces: 10,
+  responsable_id: null, participantes: [], vinculos: [], recordatorios: ['tipo'],
 })
+
+/** La recurrencia guardada → lo que muestra «Se repite»: una opción de la lista o «Personalizada». */
+function repetirDe(r: Recurrencia | null, fecha: string): Pick<Borrador, 'repetir' | 'intervalo' | 'unidad' | 'modo_mes'> {
+  const base = { intervalo: r?.intervalo ?? 1, unidad: (r?.frecuencia ?? 'semanal') as Borrador['unidad'], modo_mes: 'dia' as Borrador['modo_mes'] }
+  if (!r) return { ...base, repetir: '' }
+  const n = r.intervalo ?? 1
+  const dias = r.dias ?? []
+  if (r.frecuencia === 'mensual') {
+    const pos = posicionEnElMes(fecha)
+    const modo_mes = r.modo !== 'posicion' ? 'dia' : r.posicion === -1 ? 'ultimo' : 'posicion'
+    const enLista = n === 1 && (modo_mes === 'dia' || (modo_mes === 'ultimo' && pos.ultimo) || (modo_mes === 'posicion' && (r.posicion ?? pos.n) === pos.n))
+    return { ...base, modo_mes, repetir: !enLista ? 'personalizada' : modo_mes === 'dia' ? 'mensual_dia' : modo_mes === 'ultimo' ? 'mensual_ultimo' : 'mensual_pos' }
+  }
+  if (r.frecuencia === 'anual') return { ...base, repetir: n === 1 ? 'anual' : 'personalizada' }
+  if (r.frecuencia === 'diaria' || dias.length === 7) return { ...base, unidad: 'diaria', repetir: n === 1 ? 'diaria' : 'personalizada' }
+  if (n === 1 && dias.join() === '0,1,2,3,4') return { ...base, repetir: 'laborables' }
+  return { ...base, repetir: n === 1 ? 'semanal' : n === 2 ? 'quincenal' : 'personalizada' }
+}
 
 const deEvento = (e: EventoAgenda): Borrador => {
   const r = e.recurrencia
   return {
     titulo: e.titulo, descripcion: e.descripcion, tipo: e.tipo, estado: e.estado,
     fecha: isoDia(new Date(e.inicio)), hora: horaDe(e.inicio),
-    fecha_fin: e.fin ? isoDia(new Date(e.fin)) : isoDia(new Date(e.inicio)), hora_fin: e.fin ? horaDe(e.fin) : masHora(horaDe(e.inicio), 60),
+    fecha_fin: e.fin ? isoDia(new Date(e.fin)) : isoDia(new Date(e.inicio)), hora_fin: e.fin ? horaDe(e.fin) : '',
     todo_el_dia: e.todo_el_dia, lugar: e.lugar, modalidad: e.modalidad, enlace: e.enlace,
-    repetir: !r ? '' : r.frecuencia === 'diaria' || (r.dias?.length ?? 0) === 7 ? 'diaria' : (r.intervalo ?? 1) === 2 ? 'quincenal' : 'semanal',
-    dias: r?.dias?.length ? r.dias : [diaSemana(new Date(e.inicio))], hasta: r?.hasta ?? '',
+    ...repetirDe(r, isoDia(new Date(e.inicio))),
+    dias: r?.dias?.length && r.dias.length < 7 ? r.dias : [diaSemana(new Date(e.inicio))],
+    termina: r?.veces ? 'veces' : r?.hasta ? 'fecha' : 'nunca', hasta: r?.hasta ?? '', veces: r?.veces ?? 10,
     responsable_id: e.responsable_id, participantes: e.participantes, vinculos: e.vinculos,
-    recordatorio: e.recordatorio_minutos == null ? '' : String(e.recordatorio_minutos),
+    recordatorios: recordatoriosDe(e),
+  }
+}
+
+/** «Según el tipo» y «Sin recordatorio» van solos: elegir uno de ellos quita lo demás, y elegir una hora los quita. */
+function elegirRecordatorios(antes: string[], ahora: string[]): string[] {
+  const nuevo = ahora.find((v) => !antes.includes(v))
+  if (nuevo === 'tipo' || nuevo === 'ninguno') return [nuevo]
+  const horas = ahora.filter((v) => v !== 'tipo' && v !== 'ninguno').sort((x, y) => Number(y) - Number(x))
+  return horas.length ? horas : ['tipo']
+}
+
+function recordatoriosDe(e: EventoAgenda): string[] {
+  const lista = e.recordatorios !== undefined ? e.recordatorios : e.recordatorio_minutos == null ? null : e.recordatorio_minutos === 0 ? [] : [e.recordatorio_minutos]
+  if (lista == null) return ['tipo']
+  return lista.length ? lista.map(String) : ['ninguno']
+}
+
+/** Lo que eligió «Se repite» → la recurrencia que guarda el servidor (minka/agenda_reglas.py::limpiar_recurrencia). */
+function recurrenciaDe(b: Borrador): Recurrencia | null {
+  if (!b.repetir) return null
+  const fin = b.termina === 'veces' ? { veces: Math.max(1, b.veces || 1), hasta: null } : { hasta: b.termina === 'fecha' && b.hasta ? b.hasta : null }
+  const pos = posicionEnElMes(b.fecha)
+  switch (b.repetir) {
+    case 'diaria': return { frecuencia: 'diaria', intervalo: 1, ...fin }
+    case 'laborables': return { frecuencia: 'semanal', intervalo: 1, dias: [0, 1, 2, 3, 4], ...fin }
+    case 'semanal': return { frecuencia: 'semanal', intervalo: 1, dias: b.dias, ...fin }
+    case 'quincenal': return { frecuencia: 'semanal', intervalo: 2, dias: b.dias, ...fin }
+    case 'mensual_dia': return { frecuencia: 'mensual', intervalo: 1, modo: 'dia', ...fin }
+    case 'mensual_pos': return { frecuencia: 'mensual', intervalo: 1, modo: 'posicion', posicion: pos.n, ...fin }
+    case 'mensual_ultimo': return { frecuencia: 'mensual', intervalo: 1, modo: 'posicion', posicion: -1, ...fin }
+    case 'anual': return { frecuencia: 'anual', intervalo: 1, ...fin }
+    default: {
+      const intervalo = Math.max(1, Math.min(99, b.intervalo || 1))
+      if (b.unidad === 'semanal') return { frecuencia: 'semanal', intervalo, dias: b.dias, ...fin }
+      if (b.unidad === 'mensual') {
+        return b.modo_mes === 'dia'
+          ? { frecuencia: 'mensual', intervalo, modo: 'dia', ...fin }
+          : { frecuencia: 'mensual', intervalo, modo: 'posicion', posicion: b.modo_mes === 'ultimo' ? -1 : pos.n, ...fin }
+      }
+      return { frecuencia: b.unidad, intervalo, ...fin }
+    }
   }
 }
 
@@ -96,19 +194,16 @@ function cuerpo(b: Borrador) {
   const inicio = b.todo_el_dia ? new Date(`${b.fecha}T00:00`) : new Date(`${b.fecha}T${b.hora || '00:00'}`)
   const fin = b.todo_el_dia
     ? (b.fecha_fin && b.fecha_fin > b.fecha ? new Date(`${b.fecha_fin}T00:00`) : null)
-    : new Date(`${b.fecha_fin || b.fecha}T${b.hora_fin || b.hora}`)
-  const recurrencia: Recurrencia | null = !b.repetir
-    ? null
-    : b.repetir === 'diaria'
-      ? { frecuencia: 'diaria', hasta: b.hasta || null }
-      : { frecuencia: 'semanal', intervalo: b.repetir === 'quincenal' ? 2 : 1, dias: b.dias, hasta: b.hasta || null }
+    : b.hora_fin ? new Date(`${b.fecha_fin || b.fecha}T${b.hora_fin}`) : null
+  const recurrencia = recurrenciaDe(b)
   return {
     titulo: b.titulo.trim(), descripcion: b.descripcion, tipo: b.tipo, estado: b.estado, inicio: inicio.toISOString(),
     fin: fin ? fin.toISOString() : null, todo_el_dia: b.todo_el_dia, lugar: b.lugar, modalidad: b.modalidad, enlace: b.enlace,
     recurrencia, responsable_id: b.responsable_id,
     participantes: b.participantes.map((p) => ({ usuario_id: p.usuario_id, persona_id: p.persona_id, nombre: p.nombre, rol: p.rol, confirmado: p.confirmado })),
     vinculos: b.vinculos.map((v) => v.id),
-    recordatorio_minutos: b.recordatorio === '' ? null : Number(b.recordatorio),
+    recordatorio_minutos: null,
+    recordatorios: b.recordatorios.includes('tipo') ? null : b.recordatorios.includes('ninguno') ? [] : b.recordatorios.map(Number),
   }
 }
 
@@ -144,6 +239,20 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
   const [otroId, setOtroId] = useState<number | null>(null)
   const idActual = otroId ?? eventoId ?? null
   const cerrar = () => { setOtroId(null); alCerrar() }
+  // Una fecha de una serie que no es la primera (2026-11-11, Edison: «el responsable… cada día se cambia manualmente»):
+  // su responsable es solo de ese día; la serie no lo hereda a las demás semanas.
+  const fechaPropia = evento?.recurrencia && ocurrencia && ocurrencia.slice(0, 10) !== isoDia(new Date(evento.inicio)) ? ocurrencia.slice(0, 10) : null
+  const respGuardado = fechaPropia ? evento?.ocurrencias?.[fechaPropia]?.responsable_id ?? null : null
+  const [respDia, setRespDia] = useState<number | null>(null)
+  useEffect(() => { setRespDia(respGuardado) }, [respGuardado, abierto])
+  // El estado de la fecha que se abrió (2026-11-24): vale para cualquier fecha de la serie, también la primera.
+  const fechaSerie = evento?.recurrencia && ocurrencia && ESTADOS_DE_FECHA.includes(evento.estado) ? ocurrencia.slice(0, 10) : null
+  const estadoGuardado = evento && fechaSerie ? estadoDeFecha(evento, fechaSerie) : ''
+  const [estadoDia, setEstadoDia] = useState('')
+  const [alcance, setAlcance] = useState<Alcance>('fecha')
+  useEffect(() => { setEstadoDia(estadoGuardado); setAlcance('fecha') }, [estadoGuardado, abierto])
+  const cambiaEstadoDia = Boolean(fechaSerie) && estadoDia !== '' && estadoDia !== estadoGuardado
+  const diaCorto = fechaSerie ? `${fechaSerie.slice(8, 10)}/${fechaSerie.slice(5, 7)}` : ''
 
   useEffect(() => {
     if (!abierto) return
@@ -166,7 +275,8 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
 
   // Choques mientras se llena (con pausa: no una consulta por tecla).
   useEffect(() => {
-    if (!abierto || !b.fecha || b.todo_el_dia || b.estado === 'cancelado' || b.estado === 'suspendido') {
+    const estado = fechaSerie ? estadoDia : b.estado
+    if (!abierto || !b.fecha || b.todo_el_dia || estado === 'cancelado' || estado === 'suspendido') {
       setChoques([])
       return
     }
@@ -179,7 +289,7 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
       }).then((r) => mio === turno.current && setChoques(r.choques)).catch(() => {})
     }, 400)
     return () => window.clearTimeout(t)
-  }, [abierto, idActual, b])
+  }, [abierto, idActual, b, fechaSerie, estadoDia])
 
   useEffect(() => {
     const q = buscaPersona.trim()
@@ -191,6 +301,7 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
   }, [buscaPersona])
 
   const poner = <K extends keyof Borrador>(k: K, v: Borrador[K]) => setB((x) => ({ ...x, [k]: v }))
+  const posicion = posicionEnElMes(b.fecha)
   const agregar = (p: Participante) => {
     const clave = p.usuario_id ? `u:${p.usuario_id}` : p.persona_id ? `p:${p.persona_id}` : `n:${p.nombre.toLowerCase()}`
     const ya = b.participantes.some((x) => (x.usuario_id ? `u:${x.usuario_id}` : x.persona_id ? `p:${x.persona_id}` : `n:${x.nombre.toLowerCase()}`) === clave)
@@ -199,13 +310,20 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
 
   const guardar = async () => {
     if (!b.titulo.trim()) return setError('Escriba el nombre del evento.')
-    if (!b.todo_el_dia && `${b.fecha_fin}T${b.hora_fin}` < `${b.fecha}T${b.hora}`) return setError('El fin no puede ser antes del inicio.')
+    if (!b.todo_el_dia && b.hora_fin && `${b.fecha_fin}T${b.hora_fin}` < `${b.fecha}T${b.hora}`) return setError('El fin no puede ser antes del inicio.')
     setOcupado(true)
     setError('')
     try {
       const datos = cuerpo(b)
-      if (evento) await api(`/api/agenda/eventos/${evento.id}`, { method: 'PUT', body: JSON.stringify({ ...datos, version: evento.version }) })
-      else {
+      if (evento) {
+        // En una fecha propia de la serie, la serie se guarda solo si cambió algo de ella; el responsable, solo del día.
+        const cambioSerie = !(fechaPropia || fechaSerie) || JSON.stringify(datos) !== JSON.stringify(cuerpo(deEvento(evento)))
+        if (cambioSerie) await api(`/api/agenda/eventos/${evento.id}`, { method: 'PUT', body: JSON.stringify({ ...datos, version: evento.version }) })
+        const delDia = { ...(fechaPropia && respDia !== respGuardado ? { responsable_id: respDia } : {}), ...(cambiaEstadoDia ? { estado: estadoDia, alcance } : {}) }
+        if (Object.keys(delDia).length) {
+          await api(`/api/agenda/eventos/${evento.id}/ocurrencia`, { method: 'POST', body: JSON.stringify({ fecha: fechaPropia ?? fechaSerie, ...delDia }) })
+        }
+      } else {
         const creado = await api<{ id: number }>('/api/agenda/eventos', { method: 'POST', body: JSON.stringify(datos) })
         alCrear?.(creado.id)
       }
@@ -259,12 +377,12 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
       <DialogTitle component="div" sx={{ display: 'flex', alignItems: 'center', pr: 1 }}>
         <Box component="h2" id="titulo-dialogo-evento" sx={{ flex: 1, m: 0, font: 'inherit' }}>{idActual ? 'Evento' : 'Nuevo evento'}</Box>
         {!idActual && alPegar && (
-          <Button size="small" startIcon={<ContentPasteOutlinedIcon fontSize="small" />} onClick={alPegar} sx={{ mr: 0.5, color: 'text.secondary', fontWeight: 500 }}>Desde el prompt</Button>
+          <Button size="small" startIcon={<ContentPasteOutlinedIcon fontSize="small" />} onClick={alPegar} sx={{ mr: 0.5, color: 'text.secondary', fontWeight: 400 }}>Desde el prompt</Button>
         )}
         <IconButton onClick={cerrar} aria-label="Cerrar"><CloseIcon /></IconButton>
       </DialogTitle>
       {ocupado && <LinearProgress />}
-      <DialogContent dividers sx={{ display: 'grid', gap: 2 }}>
+      <DialogContent dividers sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 2 }}>
         {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
         <AvisoParecido p={parecido} alAbrir={(p) => setOtroId(p.id)} />
         {/* Una SOLICITUD (por confirmar, 2026-10-18; o agendada SOLO desde un documento,
@@ -297,50 +415,103 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
             </Box>
           </Box>
         )}
-        <TextField label="Qué" value={b.titulo} onChange={(e) => poner('titulo', e.target.value)} required autoFocus={!idActual} disabled={soloLectura} placeholder="Sesión de la comisión, reunión con un gremio, entrevista…" />
-        <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr 1fr', sm: 'repeat(4, minmax(0, 1fr))' } }}>
+        <TextField label="Qué" {...UNA_LINEA_QUE_CRECE} value={b.titulo} onChange={(e) => poner('titulo', sinSaltos(e.target.value))} onKeyDown={sinIntro} required autoFocus={!idActual} disabled={soloLectura} placeholder="Sesión de la comisión, reunión con un gremio, entrevista…" />
+        {/* Cuatro columnas solo desde md: entre 600 y 900 px cada una quedaba en ~120 px y cortaba la fecha («11/05/20») y
+            la hora bajo su icono (2026-11-14). */}
+        <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', md: 'repeat(4, minmax(0, 1fr))' } }}>
           <TextField select label="Tipo" value={b.tipo} onChange={(e) => poner('tipo', e.target.value)} disabled={soloLectura}>
             {(op?.tipos ?? []).map((t) => <MenuItem key={t.clave} value={t.clave}>{t.nombre}</MenuItem>)}
           </TextField>
-          <TextField select label="Estado" value={b.estado} onChange={(e) => poner('estado', e.target.value)} disabled={soloLectura}>
-            {(op?.estados ?? []).map((t) => <MenuItem key={t.clave} value={t.clave}>{t.nombre}</MenuItem>)}
-          </TextField>
-          <FormControlLabel control={<Switch checked={b.todo_el_dia} onChange={(e) => poner('todo_el_dia', e.target.checked)} disabled={soloLectura} />} label="Todo el día" sx={{ gridColumn: { xs: '1 / -1', sm: 'span 2' } }} />
+          {fechaSerie ? (
+            <TextField select label={`Estado del ${diaCorto}`} value={estadoDia || estadoGuardado} onChange={(e) => setEstadoDia(e.target.value)} disabled={soloLectura}>
+              {(op?.estados ?? []).filter((t) => ESTADOS_DE_FECHA.includes(t.clave)).map((t) => <MenuItem key={t.clave} value={t.clave}>{t.nombre}</MenuItem>)}
+            </TextField>
+          ) : (
+            <TextField select label={evento?.recurrencia ? 'Estado de toda la serie' : 'Estado'} value={b.estado} onChange={(e) => poner('estado', e.target.value)} disabled={soloLectura}>
+              {(op?.estados ?? []).map((t) => <MenuItem key={t.clave} value={t.clave}>{t.nombre}</MenuItem>)}
+            </TextField>
+          )}
+          <FormControlLabel control={<Switch checked={b.todo_el_dia} onChange={(e) => poner('todo_el_dia', e.target.checked)} disabled={soloLectura} />} label="Todo el día" sx={{ gridColumn: { xs: '1 / -1', md: 'span 2' } }} />
           <TextField type="date" label="Fecha" value={b.fecha} onChange={(e) => setB((x) => ({ ...x, fecha: e.target.value, fecha_fin: x.fecha_fin < e.target.value ? e.target.value : x.fecha_fin }))} InputLabelProps={{ shrink: true }} disabled={soloLectura} />
-          {!b.todo_el_dia && <TextField type="time" label="Desde" value={b.hora} onChange={(e) => setB((x) => ({ ...x, hora: e.target.value, hora_fin: x.fecha_fin === x.fecha && x.hora_fin <= e.target.value ? masHora(e.target.value, 60) : x.hora_fin }))} InputLabelProps={{ shrink: true }} disabled={soloLectura} />}
+          {!b.todo_el_dia && <TextField type="time" label="Desde" value={b.hora} onChange={(e) => setB((x) => ({ ...x, hora: e.target.value, hora_fin: x.hora_fin && x.fecha_fin === x.fecha && x.hora_fin <= e.target.value ? masHora(e.target.value, 60) : x.hora_fin }))} InputLabelProps={{ shrink: true }} disabled={soloLectura} />}
           <TextField type="date" label={b.todo_el_dia ? 'Hasta el' : 'Termina el'} value={b.fecha_fin} onChange={(e) => poner('fecha_fin', e.target.value)} InputLabelProps={{ shrink: true }} disabled={soloLectura} />
-          {!b.todo_el_dia && <TextField type="time" label="Hasta" value={b.hora_fin} onChange={(e) => poner('hora_fin', e.target.value)} InputLabelProps={{ shrink: true }} disabled={soloLectura} />}
+          {!b.todo_el_dia && <TextField type="time" label="Hasta (opcional)" value={b.hora_fin} onChange={(e) => poner('hora_fin', e.target.value)} InputLabelProps={{ shrink: true }} disabled={soloLectura} />}
         </Box>
+        {cambiaEstadoDia && (
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+            <Typography variant="body2" color="text.secondary">{(op?.estados ?? []).find((t) => t.clave === estadoDia)?.nombre ?? estadoDia}:</Typography>
+            <ToggleButtonGroup size="small" exclusive value={alcance} onChange={(_, v: Alcance | null) => v && setAlcance(v)} aria-label="A qué fechas se aplica">
+              <ToggleButton value="fecha" sx={{ textTransform: 'none', px: 1.5 }}>Solo el {diaCorto}</ToggleButton>
+              <ToggleButton value="siguientes" sx={{ textTransform: 'none', px: 1.5 }}>El {diaCorto} y las siguientes</ToggleButton>
+            </ToggleButtonGroup>
+          </Box>
+        )}
 
         <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1.5, alignItems: 'center' }}>
-          <TextField select size="small" label="Se repite" value={b.repetir} onChange={(e) => poner('repetir', e.target.value as Borrador['repetir'])} disabled={soloLectura} sx={{ minWidth: 180 }}>
+          <TextField select size="small" label="Se repite" value={b.repetir} onChange={(e) => poner('repetir', e.target.value as Repetir)} disabled={soloLectura} sx={{ minWidth: 220, maxWidth: '100%' }}
+            SelectProps={{ displayEmpty: true }} InputLabelProps={{ shrink: true }}>
             <MenuItem value="">No se repite</MenuItem>
+            <MenuItem value="diaria">Todos los días</MenuItem>
+            <MenuItem value="laborables">De lunes a viernes</MenuItem>
             <MenuItem value="semanal">Cada semana</MenuItem>
             <MenuItem value="quincenal">Cada dos semanas</MenuItem>
-            <MenuItem value="diaria">Todos los días</MenuItem>
+            <MenuItem value="mensual_dia">Cada mes, el día {Number(b.fecha.slice(8, 10))}</MenuItem>
+            <MenuItem value="mensual_pos">Cada mes, el {ORDINAL[posicion.n]} {DIAS_LARGOS[diaSemana(new Date(`${b.fecha}T12:00`))]}</MenuItem>
+            {posicion.ultimo && <MenuItem value="mensual_ultimo">Cada mes, el último {DIAS_LARGOS[diaSemana(new Date(`${b.fecha}T12:00`))]}</MenuItem>}
+            <MenuItem value="anual">Cada año, el {Number(b.fecha.slice(8, 10))} de {MESES_LARGOS[Number(b.fecha.slice(5, 7)) - 1]}</MenuItem>
+            <MenuItem value="personalizada">Personalizada…</MenuItem>
           </TextField>
-          {(b.repetir === 'semanal' || b.repetir === 'quincenal') && (
-            <ToggleButtonGroup size="small" value={b.dias} onChange={(_, v: number[]) => v.length && poner('dias', v.sort())} aria-label="Días de la semana" disabled={soloLectura}>
+          {b.repetir === 'personalizada' && (
+            <>
+              <TextField type="number" size="small" label="Cada" value={b.intervalo} onChange={(e) => poner('intervalo', Math.max(1, Math.min(99, Number(e.target.value) || 1)))} disabled={soloLectura} inputProps={{ min: 1, max: 99 }} sx={{ width: 80 }} />
+              <TextField select size="small" label="Unidad" value={b.unidad} onChange={(e) => poner('unidad', e.target.value as Borrador['unidad'])} disabled={soloLectura} sx={{ minWidth: 120 }}>
+                <MenuItem value="diaria">{b.intervalo === 1 ? 'día' : 'días'}</MenuItem>
+                <MenuItem value="semanal">{b.intervalo === 1 ? 'semana' : 'semanas'}</MenuItem>
+                <MenuItem value="mensual">{b.intervalo === 1 ? 'mes' : 'meses'}</MenuItem>
+                <MenuItem value="anual">{b.intervalo === 1 ? 'año' : 'años'}</MenuItem>
+              </TextField>
+              {b.unidad === 'mensual' && (
+                <TextField select size="small" label="Qué día" value={b.modo_mes} onChange={(e) => poner('modo_mes', e.target.value as Borrador['modo_mes'])} disabled={soloLectura} sx={{ minWidth: 170 }}>
+                  <MenuItem value="dia">El día {Number(b.fecha.slice(8, 10))}</MenuItem>
+                  <MenuItem value="posicion">El {ORDINAL[posicion.n]} {DIAS_LARGOS[diaSemana(new Date(`${b.fecha}T12:00`))]}</MenuItem>
+                  {posicion.ultimo && <MenuItem value="ultimo">El último {DIAS_LARGOS[diaSemana(new Date(`${b.fecha}T12:00`))]}</MenuItem>}
+                </TextField>
+              )}
+            </>
+          )}
+          {(b.repetir === 'semanal' || b.repetir === 'quincenal' || (b.repetir === 'personalizada' && b.unidad === 'semanal')) && (
+            <ToggleButtonGroup size="small" value={b.dias} sx={{ flexWrap: 'wrap', maxWidth: '100%' }} onChange={(_, v: number[]) => v.length && poner('dias', v.sort())} aria-label="Días de la semana" disabled={soloLectura}>
               {DIAS_CORTOS.map((d, i) => <ToggleButton key={d} value={i} sx={{ px: 1, textTransform: 'none' }} aria-label={d}>{d}</ToggleButton>)}
             </ToggleButtonGroup>
           )}
-          {b.repetir && <TextField type="date" size="small" label="Hasta (opcional)" value={b.hasta} onChange={(e) => poner('hasta', e.target.value)} InputLabelProps={{ shrink: true }} disabled={soloLectura} />}
+          {b.repetir && (
+            <TextField select size="small" label="Termina" value={b.termina} onChange={(e) => poner('termina', e.target.value as Borrador['termina'])} disabled={soloLectura} sx={{ minWidth: 130 }}>
+              <MenuItem value="nunca">Nunca</MenuItem>
+              <MenuItem value="fecha">Un día</MenuItem>
+              <MenuItem value="veces">Tras unas veces</MenuItem>
+            </TextField>
+          )}
+          {b.repetir && b.termina === 'fecha' && <TextField type="date" size="small" label="El" value={b.hasta} onChange={(e) => poner('hasta', e.target.value)} InputLabelProps={{ shrink: true }} disabled={soloLectura} />}
+          {b.repetir && b.termina === 'veces' && <TextField type="number" size="small" label="Veces" value={b.veces} onChange={(e) => poner('veces', Math.max(1, Math.min(999, Number(e.target.value) || 1)))} disabled={soloLectura} inputProps={{ min: 1, max: 999 }} sx={{ width: 90 }} />}
         </Box>
 
-        <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', sm: '2fr 1fr' } }}>
+        <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 2fr) minmax(0, 1fr)' } }}>
           <TextField label="Lugar" value={b.lugar} onChange={(e) => poner('lugar', e.target.value)} disabled={soloLectura} placeholder="Sala, edificio, dirección o distrito" />
           <TextField select label="Modalidad" value={b.modalidad} onChange={(e) => poner('modalidad', e.target.value)} disabled={soloLectura}>
             {(op?.modalidades ?? []).map((t) => <MenuItem key={t.clave} value={t.clave}>{t.nombre}</MenuItem>)}
           </TextField>
           {b.modalidad !== 'presencial' && <TextField label="Enlace de la reunión virtual" value={b.enlace} onChange={(e) => poner('enlace', e.target.value)} disabled={soloLectura} sx={{ gridColumn: '1 / -1' }} placeholder="https://…" />}
-          <TextField select size="small" label="Recordatorio" value={b.recordatorio} onChange={(e) => poner('recordatorio', e.target.value)} disabled={soloLectura} helperText={b.todo_el_dia ? 'Todo el día: se avisa la víspera a las 18:00.' : 'Aviso en la campana a quien va.'}>
-            <MenuItem value="">Según el tipo (pleno y comisión: 2 h; el resto: 30 min a 1 h 30)</MenuItem>
-            <MenuItem value="0">Sin recordatorio</MenuItem>
-            <MenuItem value="15">15 minutos antes</MenuItem>
-            <MenuItem value="30">30 minutos antes</MenuItem>
-            <MenuItem value="60">1 hora antes</MenuItem>
-            <MenuItem value="120">2 horas antes</MenuItem>
-            <MenuItem value="1440">Un día antes</MenuItem>
+          <TextField
+            select size="small" label="Recordatorios" value={b.recordatorios} disabled={soloLectura}
+            onChange={(e) => poner('recordatorios', elegirRecordatorios(b.recordatorios, e.target.value as unknown as string[]))}
+            SelectProps={{ multiple: true, renderValue: (v) => (v as string[]).map(nombreRecordatorio).join(', ') }}
+            helperText={b.recordatorios.includes('tipo')
+              ? (b.todo_el_dia ? 'Todo el día: se avisa la víspera a las 18:00.' : 'Pleno y comisión: 2 h antes; el resto: 30 min a 1 h 30.')
+              : b.todo_el_dia ? 'Todo el día: se cuentan desde las 08:00 del día.' : 'Aviso en la campana a quien va y en el tema Agenda; el nuevo reemplaza al anterior.'}
+          >
+            <MenuItem value="tipo">Según el tipo</MenuItem>
+            <MenuItem value="ninguno">Sin recordatorio</MenuItem>
+            {RECORDATORIOS.map(([m, t]) => <MenuItem key={m} value={m}>{t}</MenuItem>)}
           </TextField>
         </Box>
 
@@ -361,7 +532,7 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
             ))}
           </Box>
           {!soloLectura && (
-            <Box sx={{ display: 'grid', gap: 1, gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr 1fr' } }}>
+            <Box sx={{ display: 'grid', gap: 1, gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(3, minmax(0, 1fr))' } }}>
               <Autocomplete
                 size="small"
                 options={usuarios}
@@ -401,7 +572,16 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
               />
             </Box>
           )}
-          <TextField select size="small" label="Responsable de organizarlo" value={b.responsable_id ?? ''} onChange={(e) => poner('responsable_id', e.target.value === '' ? null : Number(e.target.value))} disabled={soloLectura} sx={{ mt: 1.5, minWidth: 260 }}>
+          <TextField
+            select size="small" disabled={soloLectura} sx={{ mt: 1.5, minWidth: { xs: '100%', sm: 260 }, maxWidth: '100%' }}
+            label={fechaPropia ? `Responsable del ${fechaPropia.slice(8, 10)}/${fechaPropia.slice(5, 7)}` : 'Responsable de organizarlo'}
+            value={(fechaPropia ? respDia : b.responsable_id) ?? ''}
+            onChange={(e) => {
+              const v = e.target.value === '' ? null : Number(e.target.value)
+              if (fechaPropia) setRespDia(v)
+              else poner('responsable_id', v)
+            }}
+          >
             <MenuItem value=""><em>Nadie en particular</em></MenuItem>
             {usuarios.map((u) => <MenuItem key={u.id} value={u.id}>{u.nombre}</MenuItem>)}
           </TextField>
@@ -412,7 +592,7 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
           <Typography
             variant="caption"
             title={[evento.creado_en && `Creada: ${new Date(evento.creado_en).toLocaleString('es-PE')}`, evento.actualizado_en && `Última edición: ${new Date(evento.actualizado_en).toLocaleString('es-PE')}`].filter(Boolean).join('\n')}
-            sx={{ color: 'text.disabled', fontSize: 11.5, mt: -0.5 }}
+            sx={{ color: 'text.disabled', fontSize: 12, mt: -0.5 }}
           >
             {lineaAutoria(evento)}
           </Typography>
@@ -426,11 +606,11 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
             {evento.recurrencia && ocurrencia && <Button startIcon={<EventBusyOutlinedIcon />} onClick={() => void omitir()}>Omitir solo esta fecha</Button>}
           </Box>
         )}
-        <Button onClick={cerrar}>{soloLectura ? 'Cerrar' : 'Cancelar'}</Button>
+        {!soloLectura && <Button onClick={cerrar}>Cancelar</Button>}
         {!soloLectura && (
           <Button variant="contained" onClick={() => void guardar()} disabled={ocupado || !b.titulo.trim()}>
             {idActual
-              ? evento?.estado === 'propuesto' && b.estado === 'confirmado' ? 'Confirmar' : evento?.recurrencia ? 'Guardar la serie' : 'Guardar'
+              ? evento?.estado === 'propuesto' && b.estado === 'confirmado' ? 'Confirmar' : evento?.recurrencia && !fechaPropia && !cambiaEstadoDia ? 'Guardar la serie' : 'Guardar'
               : b.estado === 'propuesto' ? 'Guardar por confirmar' : 'Agendar'}
           </Button>
         )}

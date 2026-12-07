@@ -166,7 +166,8 @@ def tipo_de(frase: str) -> str:
 
 
 async def _ya_agendado(sesion, d: Detectado) -> bool:
-    """¿Hay ya en la agenda un evento de una persona ese día (y, con hora, a menos de una hora)?"""
+    """¿Hay ya en la agenda un evento de una persona ese día (y, con hora, a menos de una hora), o la ocurrencia de una
+    serie?"""
     from sqlalchemy import and_, select
 
     from minka.modelos import EventoAgenda
@@ -178,9 +179,17 @@ async def _ya_agendado(sesion, d: Detectado) -> bool:
         EventoAgenda.estado.notin_(("cancelado",)),
     )))).scalars().all()
     if not d.hora:
-        return bool(filas)
-    objetivo = datetime.combine(d.fecha, d.hora, ZONA)
-    return any(not e.todo_el_dia and abs((e.inicio - objetivo).total_seconds()) < 3600 for e in filas)
+        if filas:
+            return True
+    else:
+        objetivo = datetime.combine(d.fecha, d.hora, ZONA)
+        if any(not e.todo_el_dia and abs((e.inicio - objetivo).total_seconds()) < 3600 for e in filas):
+            return True
+    # La ocurrencia de una serie también es lo agendado ese día (2026-11-11): la citación de la sesión de los miércoles
+    # ya no propone otra actividad junto a la de la serie.
+    from minka.agenda_cambios import ocupado
+
+    return await ocupado(sesion, d.fecha, d.hora)
 
 
 # --- Lo vinculado se muestra vigente (2026-10-12, Edison: «todo está vinculado y nada está suelto») ---
@@ -652,6 +661,20 @@ async def descartar(sesion, externo_id: str | list[str]) -> None:
             sesion.add(AjusteMinka(clave=CLAVE_DESCARTADOS, valor={"ids": ids}))
 
 
+async def _dias_vinculados(sesion, destino: str) -> set[str]:
+    """Los días (AAAA-MM-DD local) de los eventos de cualquier origen vinculados a `destino` («entrada:N»)."""
+    from sqlalchemy import select
+
+    from minka.modelos import EventoAgenda, VinculoMinka
+
+    ids = [int(o.split(":", 1)[1]) for o in (await sesion.execute(
+        select(VinculoMinka.origen).where(VinculoMinka.destino == destino, VinculoMinka.origen.like("evento:%"))
+    )).scalars().all() if o.split(":", 1)[1].isdigit()]
+    if not ids:
+        return set()
+    return {_dia_local(e) for e in (await sesion.execute(select(EventoAgenda).where(EventoAgenda.id.in_(ids)))).scalars().all()}
+
+
 async def proponer_de_entrada(sesion, entrada, usuario) -> int:
     """Agenda como «propuesto» lo que un documento RECIBIDO anuncia (2026-10-12, pendiente «citaciones
     en PDF desde Recibidos»): la misma detección de los documentos propios sobre el asunto y el texto
@@ -659,7 +682,7 @@ async def proponer_de_entrada(sesion, entrada, usuario) -> int:
     (corre dentro del registro de la entrada). Devuelve cuántos propuso. `entrada`: su ficha
     (punku_contrato._ficha, por «recibidos.v1»)."""
     from minka.modelos import EventoAgenda
-    from minka.tareas import poner_vinculos
+    from minka.tareas import anunciar_evento, poner_vinculos
 
     try:
         referencia = date.fromisoformat(entrada["fecha"][:10])
@@ -670,8 +693,10 @@ async def proponer_de_entrada(sesion, entrada, usuario) -> int:
     if not detectados:
         return 0
     prefijo = f"entrada:{entrada['id']}:"
-    # Una actividad por recibido y día, también con las ya vinculadas (servicios de fusión arriba).
+    # Una actividad por recibido y día, también con las ya vinculadas (servicios de fusión arriba) y con lo que el mismo
+    # recibido ya actualizó en la agenda (2026-11-11, agenda_cambios.py: la sesión que reprograma, suspende o cancela).
     dias = {_dia_local(e) for e in await _vinculados(sesion, f"entrada:{entrada['id']}")}
+    dias |= await _dias_vinculados(sesion, f"entrada:{entrada['id']}")
     descartados = await _descartados(sesion)
     hoy = datetime.now(ZONA).date()
     nuevos = 0
@@ -694,6 +719,8 @@ async def proponer_de_entrada(sesion, entrada, usuario) -> int:
         sesion.add(e)
         await sesion.flush()
         await poner_vinculos(sesion, f"evento:{e.id}", [f"entrada:{entrada['id']}"], usuario.id if usuario else None)
+        # Lo que un recibido pide o convoca es una solicitud: el tema «Solicitudes de reunión» la cuenta (2026-11-09).
+        await anunciar_evento(sesion, e, usuario)
         dias.add(d.fecha.isoformat())
         nuevos += 1
     return nuevos

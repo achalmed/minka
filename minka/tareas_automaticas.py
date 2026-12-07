@@ -15,7 +15,9 @@ El trabajo de la entidad ya está en el sistema; aquí se vuelve tarea con dueñ
 
 Cada una lleva `origen='automatica'` y `externo_id` (`entrada:<id>`, `doc:<id>`): sincronizar
 dos veces no duplica, y la persona puede cambiar título, plazo o importancia sin que se pisen
-(solo se actualizan responsable y cierre, que mandan desde el documento). Las tareas entran solas
+(solo se actualizan responsable y cierre, que mandan desde el documento, y la parte del título que escribió el
+sistema: «<verbo> <número> · <asunto>» de un documento y «<atención>: <asunto>» de un recibido, con lo vigente; el de
+un recibido, solo mientras sea EXACTAMENTE el último que escribió el sistema, `titulo_auto`). Las tareas entran solas
 en el tablero (por estado), en la matriz (por plazo e importancia) y en el calendario (por plazo).
 """
 from __future__ import annotations
@@ -65,6 +67,23 @@ def _cerrar(t: Tarea) -> None:
         t.version += 1
 
 
+def titulo_de_entrada(e: dict) -> str:
+    """«<atención>: <asunto>» de un recibido de `por_atender` (sin asunto, su documento). Pura."""
+    asunto = reglas.tipo_oracion((e.get("asunto") or e.get("documento") or "documento recibido").strip())
+    return f"{e.get('etiqueta_atencion') or 'Atender'}: {asunto}"[:1000]
+
+
+def recomponer_titulo_entrada(titulo: str, titulo_auto: str, e: dict) -> tuple[str, str]:
+    """(título, título automático) de la tarea de un recibido con la atención y el asunto vigentes. Se recompone solo si el
+    título es EXACTAMENTE el último que escribió el sistema (`titulo_auto`): si una persona lo tocó, aunque sea una palabra,
+    queda para siempre. Una tarea anterior al 2026-11-12 (sin `titulo_auto`) no se recompone; si su título ya es el de hoy,
+    se adopta como automático y desde ahí sigue al recibido. Pura."""
+    hoy = titulo_de_entrada(e)
+    if titulo_auto:
+        return (hoy, hoy) if titulo == titulo_auto else (titulo, titulo_auto)
+    return (titulo, hoy) if titulo == hoy else (titulo, "")
+
+
 async def sincronizar(sesion: AsyncSession, forzar: bool = False) -> int:
     """Crea, actualiza y cierra las tareas automáticas. Hace commit si cambió algo. Devuelve
     cuántas tareas tocó. Sin `forzar`, no corre más de una vez cada 30 s."""
@@ -91,10 +110,9 @@ async def sincronizar(sesion: AsyncSession, forzar: bool = False) -> int:
         if t is None:
             if not abierta:
                 continue
-            etiqueta = e["etiqueta_atencion"]
-            asunto = (e["asunto"] or e["documento"] or "documento recibido").strip()
             t = Tarea(
-                titulo=f"{etiqueta}: {asunto}"[:1000],
+                titulo=titulo_de_entrada(e),
+                titulo_auto=titulo_de_entrada(e),
                 descripcion=f"De {e['remitente']}{' — ' + e['remitente_cargo'] if e['remitente_cargo'] else ''}".strip(),
                 prioridad="alta" if e["atencion"] == "responder" else "normal",
                 importante=True,
@@ -112,10 +130,21 @@ async def sincronizar(sesion: AsyncSession, forzar: bool = False) -> int:
         if not abierta and t.estado in reglas.ABIERTOS:
             _cerrar(t)
             tocadas += 1
-        elif abierta and t.responsable_id != e["responsable_id"]:
-            t.responsable_id = e["responsable_id"]
-            t.version += 1
-            tocadas += 1
+        elif abierta:
+            cambio = False
+            if t.responsable_id != e["responsable_id"]:
+                t.responsable_id = e["responsable_id"]
+                t.version += 1
+                cambio = True
+            # El título con la atención y el asunto VIGENTES del recibido (2026-11-12, «Todo vinculado, lo que falta»): antes
+            # se copiaba al crearse y un asunto corregido en la Mesa de Partes no llegaba. Solo mientras siga siendo el que
+            # escribió el sistema (`titulo_auto`); lo que tocó una persona queda. No sube `version` (no lo tocó una persona).
+            if t.estado in reglas.ABIERTOS:
+                nuevo, auto = recomponer_titulo_entrada(t.titulo, t.titulo_auto or "", e)
+                if (nuevo, auto) != (t.titulo, t.titulo_auto or ""):
+                    t.titulo, t.titulo_auto = nuevo, auto
+                    cambio = True
+            tocadas += cambio
 
     # --- Documentos propios encargados a alguien ------------------------------------------
     docs = await documentos.encargados() if documentos is not None else []
@@ -128,7 +157,7 @@ async def sincronizar(sesion: AsyncSession, forzar: bool = False) -> int:
         if t is None:
             if not verbo:
                 continue
-            asunto = d["asunto"] or "documento"
+            asunto = reglas.tipo_oracion(d["asunto"] or "documento")
             t = Tarea(
                 titulo=f"{verbo} {d['mostrado']} · {asunto}"[:1000],
                 prioridad="normal",
@@ -151,7 +180,7 @@ async def sincronizar(sesion: AsyncSession, forzar: bool = False) -> int:
             if t.estado not in reglas.ABIERTOS and t.estado != "cancelada":
                 # Volvió atrás (p. ej. lo observaron): la tarea se reabre con el verbo nuevo.
                 t.estado, t.cerrada_en = "por_hacer", None
-                t.titulo = f"{verbo} {d['mostrado']} · {d['asunto'] or 'documento'}"[:1000]
+                t.titulo = f"{verbo} {d['mostrado']} · {reglas.tipo_oracion(d['asunto'] or 'documento')}"[:1000]
                 t.version += 1
                 tocadas += 1
             if t.responsable_id != d["responsable_id"]:
@@ -168,10 +197,34 @@ async def sincronizar(sesion: AsyncSession, forzar: bool = False) -> int:
         tocadas += await _tramites(sesion, existentes, documentos)
         tocadas += await recomponer_titulos(sesion, [t for t in existentes.values() if t.externo_id.startswith("doc:")])
 
+    tocadas += await normalizar_titulos(sesion)
+
     if tocadas:
         await sesion.commit()
         log.info("Tareas automáticas: %s cambios", tocadas)
     return tocadas
+
+
+_NORMALIZADAS = False
+
+
+async def normalizar_titulos(sesion: AsyncSession) -> int:
+    """Una vez por proceso (2026-11-09): las tareas ABIERTAS que creó el sistema (el trámite, Inteligencia Legislativa, las
+    reglas) con su título en tipo oración; las nuevas ya nacen así. Lo escrito a mano no se toca. Sin commit; no sube
+    `version` (no lo cambió una persona)."""
+    global _NORMALIZADAS
+    if _NORMALIZADAS:
+        return 0
+    _NORMALIZADAS = True
+    filas = (await sesion.execute(select(Tarea).where(
+        Tarea.estado.in_(reglas.ABIERTOS), Tarea.origen.not_in(reglas.ORIGENES_PERSONA)))).scalars().all()
+    n = 0
+    for t in filas:
+        nuevo = reglas.tipo_oracion(t.titulo)
+        if nuevo != t.titulo:
+            t.titulo = nuevo
+            n += 1
+    return n
 
 
 
@@ -192,7 +245,7 @@ async def _tramites(sesion: AsyncSession, existentes: dict[str, Tarea], document
         verbo, importante = PASO_TRAMITE[paso]
         if paso == "enviado" and d["interno"]:
             verbo = "Enviar"
-        asunto = d["asunto"]
+        asunto = reglas.tipo_oracion(d["asunto"] or "")
         t = Tarea(
             titulo=f"{verbo} {d['mostrado']}{' · ' + asunto if asunto else ''}"[:1000],
             importante=importante,
@@ -237,7 +290,7 @@ def recomponer_titulo_tarea(titulo: str, numero: str, asunto: str) -> str:
     m = re.match(r"^(%s) (.+?)(?: · (.*))?$" % "|".join(re.escape(v) for v in _verbos()), titulo or "", re.S)
     if not m or not es_etiqueta_documento(m.group(2)):
         return titulo
-    asunto = (asunto or "").strip()
+    asunto = reglas.tipo_oracion((asunto or "").strip())
     return f"{m.group(1)} {numero}{' · ' + asunto if asunto else ''}"[:1000]
 
 

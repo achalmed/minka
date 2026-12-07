@@ -6,31 +6,37 @@
  * responsable y participantes, descripción, vínculos, serie, estado. Se pasa al evento siguiente o
  * anterior de la vista deslizando de lado (o con flechas y teclas en el escritorio); «Abrir
  * formulario» lleva al de siempre. Día, tres días, semana y mes la usan por igual.
+ *
+ * 2026-10-22 (Edison: «copiar como imagen o descargar, y mejorar visualmente esa tarjeta: fácil de entender, con la
+ * información necesaria, ordenada; se va a enviar al diputado o por grupos de Telegram»): el día como en un
+ * calendario junto al título, los datos con su etiqueta y, en el pie, «Copiar imagen» y «Descargar» (`fichaImagen`).
+ *
+ * 2026-11-24: lo por confirmar que se puso en el calendario se decide aquí mismo, como en la lista (Confirmar, Mover,
+ * Descartar) o se quita del calendario. Toda tarjeta trae «Estado», con Confirmar y Descartar primero y con color; la
+ * confirmada, además, Descartar y Mover.
  */
-import { useEffect, useRef, useState, type PointerEvent as PointerEventReact } from 'react'
 import Box from '@mui/material/Box'
-import Button from '@mui/material/Button'
 import Chip from '@mui/material/Chip'
-import Dialog from '@mui/material/Dialog'
 import IconButton from '@mui/material/IconButton'
 import Typography from '@mui/material/Typography'
-import useMediaQuery from '@mui/material/useMediaQuery'
-import { useTheme } from '@mui/material/styles'
-import ChevronLeftIcon from '@mui/icons-material/ChevronLeft'
-import ChevronRightIcon from '@mui/icons-material/ChevronRight'
-import CloseIcon from '@mui/icons-material/Close'
-import EditOutlinedIcon from '@mui/icons-material/EditOutlined'
 import PlaceOutlinedIcon from '@mui/icons-material/PlaceOutlined'
 import ScheduleOutlinedIcon from '@mui/icons-material/ScheduleOutlined'
 import PeopleOutlineIcon from '@mui/icons-material/PeopleOutline'
 import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined'
 import RepeatIcon from '@mui/icons-material/Repeat'
 import VideocamOutlinedIcon from '@mui/icons-material/VideocamOutlined'
-import { Link as RouterLink } from 'react-router'
-import { PALETA } from '@qillqa/tiqsi'
+import ContentCopyIcon from '@mui/icons-material/ContentCopy'
+import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined'
+import Tooltip from '@mui/material/Tooltip'
+import { PALETA, avisar } from '@qillqa/tiqsi'
 import { COLOR_TIPO, FONDO_TIPO, NOMBRE_TIPO, type EventoAgenda } from './tipos'
-import { desdeIso, horaDe, rutaVinculo, textoRecurrencia, tituloDia } from './calendario'
+import { desdeIso, horaDe, textoRecurrencia, tituloDia } from './calendario'
+import TarjetaRapida, { Fila, SX_DESCRIPCION, Vinculados } from './TarjetaRapida'
 import { tituloAgenda } from './rotuloAgenda'
+import { copiarFicha, descargarFicha } from './fichaImagen'
+import AccionesSolicitud, { EtiquetaPorConfirmar, LineaChoque, ponerEnCalendario } from './AccionesSolicitud'
+import { BotonEstado } from './AccionesActividad'
+import { mensajeError } from './datos'
 
 /** La clave con que se identifica una fila de la vista (una ocurrencia de una serie es una fila propia). */
 export const claveDe = (e: EventoAgenda): string => e.clave ?? String(e.id)
@@ -51,7 +57,12 @@ function cuando(e: EventoAgenda): string {
   return `${dia} · ${horaDe(e.inicio)}${e.fin ? `–${horaDe(e.fin)}` : ''}`
 }
 
-export default function TarjetaEvento({ eventos, clave, alCerrar, alIr, alFormulario }: {
+
+/** «Sala 3 · virtual»: el lugar y la modalidad cuando no es la de siempre (presencial); vacío si no hay nada. */
+function lugarYModalidad(e: { lugar?: string | null; modalidad?: string | null }): string {
+  return [e.lugar, e.modalidad && e.modalidad !== 'presencial' ? e.modalidad : ''].filter(Boolean).join(' · ')
+}
+export default function TarjetaEvento({ eventos, clave, alCerrar, alIr, alFormulario, soloLectura = false }: {
   /** Los eventos de la vista (el orden lo pone la tarjeta). */
   eventos: readonly EventoAgenda[]
   /** La fila abierta (null = cerrada). */
@@ -59,104 +70,84 @@ export default function TarjetaEvento({ eventos, clave, alCerrar, alIr, alFormul
   alCerrar: () => void
   alIr: (clave: string) => void
   alFormulario: (e: EventoAgenda) => void
+  /** Sin él, lo por confirmar se decide desde la tarjeta. */
+  soloLectura?: boolean
 }) {
-  const tema = useTheme()
-  const celular = useMediaQuery(tema.breakpoints.down('sm'))
   const lista = ordenados(eventos)
   const i = clave === null ? -1 : lista.findIndex((x) => claveDe(x) === clave)
   const e = i >= 0 ? lista[i] : null
   const anterior = i > 0 ? lista[i - 1] : null
   const siguiente = i >= 0 && i < lista.length - 1 ? lista[i + 1] : null
-  const toque = useRef<{ x: number; y: number; t: number } | null>(null)
-  const [dx, setDx] = useState(0)
-  useEffect(() => { setDx(0) }, [clave])
-
-  const alBajar = (ev: PointerEventReact<HTMLDivElement>) => { toque.current = { x: ev.clientX, y: ev.clientY, t: performance.now() } }
-  const alMover = (ev: PointerEventReact<HTMLDivElement>) => { const t = toque.current; if (t && Math.abs(ev.clientX - t.x) > Math.abs(ev.clientY - t.y)) setDx(ev.clientX - t.x) }
-  const alSoltar = (ev: PointerEventReact<HTMLDivElement>) => {
-    const t = toque.current
-    toque.current = null
-    setDx(0)
-    if (!t) return
-    const d = ev.clientX - t.x
-    const rapido = performance.now() - t.t < 400
-    if (Math.abs(d) < Math.abs(ev.clientY - t.y) * 1.5) return
-    if (Math.abs(d) >= 80 || (rapido && Math.abs(d) >= 40)) {
-      if (d < 0 && siguiente) alIr(claveDe(siguiente))
-      else if (d > 0 && anterior) alIr(claveDe(anterior))
-    }
-  }
   const color = e ? COLOR_TIPO[e.tipo] ?? PALETA.textoTenue : PALETA.textoTenue
   const fondo = e ? FONDO_TIPO[e.tipo] ?? PALETA.superficieMedia : PALETA.superficieMedia
+  const sinDecidir = e?.estado === 'propuesto'
   return (
-    <Dialog
-      open={e !== null}
-      onClose={alCerrar}
-      fullWidth
-      maxWidth="xs"
-      onKeyDown={(ev) => {
-        if (ev.key === 'ArrowRight' && siguiente) alIr(claveDe(siguiente))
-        else if (ev.key === 'ArrowLeft' && anterior) alIr(claveDe(anterior))
-        else if (ev.key === 'Enter' && e) alFormulario(e)
-      }}
-      PaperProps={{ sx: { borderRadius: 3, overflow: 'hidden', m: celular ? 1.5 : 4, width: celular ? 'calc(100% - 24px)' : undefined } }}
+    <TarjetaRapida
+      abierta={e !== null}
+      identidad={clave ?? ''}
+      color={color}
+      fondo={fondo}
+      rotulo={e ? NOMBRE_TIPO[e.tipo] ?? e.tipo : ''}
+      marcas={e && (
+        <>
+          {sinDecidir && <EtiquetaPorConfirmar />}
+          {!sinDecidir && ESTADO[e.estado] && <Chip size="small" label={ESTADO[e.estado]} sx={{ height: 18, fontSize: 11, fontWeight: 600, color: 'text.secondary', bgcolor: PALETA.superficie }} />}
+          {e.recurrencia && <Chip size="small" icon={<RepeatIcon sx={{ fontSize: '13px !important' }} />} label={e.repeticion || textoRecurrencia(e.recurrencia)} sx={{ height: 18, fontSize: 11, bgcolor: PALETA.superficie, color: 'text.secondary' }} />}
+        </>
+      )}
+      titulo={e ? tituloAgenda(e.titulo) : ''}
+      tachado={e?.estado === 'cancelado' || e?.estado === 'suspendido'}
+      dia={e ? e.inicio.slice(0, 10) : null}
+      alCerrar={alCerrar}
+      alAnterior={anterior ? () => alIr(claveDe(anterior)) : undefined}
+      alSiguiente={siguiente ? () => alIr(claveDe(siguiente)) : undefined}
+      posicion={i + 1}
+      total={lista.length}
+      queEs="Evento"
+      alFormulario={() => e && alFormulario(e)}
+      formularioPrincipal={soloLectura}
+      acciones={e && (
+        <>
+          {sinDecidir && <LineaChoque e={e} />}
+          {/* Una fecha de una serie no se mueve ni se descarta desde aquí: su «Estado» dice solo esa o las siguientes. */}
+          {!soloLectura && (e.recurrencia && !sinDecidir
+            ? <Box sx={{ display: 'flex', mt: 0.5 }}><BotonEstado e={e} alFallar={(t) => avisar(t)} /></Box>
+            : (
+              <AccionesSolicitud key={`${e.id}-${e.version}`} e={e} confirmada={!sinDecidir} alSalir={alCerrar} extra={(
+                <BotonEstado e={e} alSalir={alCerrar} alFallar={(t) => avisar(t)}
+                  alQuitar={e.puesta_en_calendario ? () => { ponerEnCalendario([e.id], false).then(alCerrar).catch((x) => avisar(mensajeError(x))) } : undefined} />
+              )} />
+            ))}
+        </>
+      )}
+      pie={e && (
+        <>
+          <Tooltip title="Copiar como imagen (para pegarla en Telegram, WhatsApp o el chat)">
+            <IconButton size="small" aria-label="Copiar como imagen" onClick={() => { copiarFicha(e).then(() => avisar('Imagen copiada: péguela donde quiera enviarla.')).catch((x) => avisar(x instanceof Error ? x.message : 'No se pudo copiar.')) }}>
+              <ContentCopyIcon fontSize="small" />
+            </IconButton>
+          </Tooltip>
+          <Tooltip title="Descargar como imagen (PNG)">
+            <IconButton size="small" aria-label="Descargar como imagen" onClick={() => { descargarFicha(e).catch((x) => avisar(x instanceof Error ? x.message : 'No se pudo descargar.')) }}>
+              <FileDownloadOutlinedIcon fontSize="small" />
+            </IconButton>
+          </Tooltip>
+        </>
+      )}
     >
       {e && (
-        <Box onPointerDown={alBajar} onPointerMove={alMover} onPointerUp={alSoltar} onPointerCancel={() => { toque.current = null; setDx(0) }} sx={{ touchAction: 'pan-y', userSelect: 'none', minWidth: 0, maxWidth: '100%', overflow: 'hidden', transform: dx ? `translateX(${dx * 0.35}px)` : 'none', transition: dx ? 'none' : 'transform .2s ease-out' }}>
-          {/* Cabecera del color del tipo: tipo y estado; cerrar. */}
-          <Box sx={{ bgcolor: fondo, px: 2, pt: 1.5, pb: 1.25, display: 'flex', alignItems: 'flex-start', gap: 1 }}>
-            <Box sx={{ flex: 1, minWidth: 0 }}>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mb: 0.5, flexWrap: 'wrap' }}>
-                <Typography sx={{ fontSize: 11.5, fontWeight: 700, letterSpacing: 0.4, textTransform: 'uppercase', color }}>{NOMBRE_TIPO[e.tipo] ?? e.tipo}</Typography>
-                {ESTADO[e.estado] && <Chip size="small" label={ESTADO[e.estado]} sx={{ height: 18, fontSize: 10.5, fontWeight: 600, color: e.estado === 'propuesto' ? PALETA.aviso : 'text.secondary', bgcolor: PALETA.superficie }} />}
-                {e.recurrencia && <Chip size="small" icon={<RepeatIcon sx={{ fontSize: '13px !important' }} />} label={textoRecurrencia(e.recurrencia)} sx={{ height: 18, fontSize: 10.5, bgcolor: PALETA.superficie, color: 'text.secondary' }} />}
-              </Box>
-              <Typography component="h2" sx={{ fontSize: 18, fontWeight: 650, lineHeight: 1.25, color: PALETA.texto, overflowWrap: 'anywhere', textDecoration: e.estado === 'cancelado' || e.estado === 'suspendido' ? 'line-through' : 'none' }}>{tituloAgenda(e.titulo)}</Typography>
-            </Box>
-            <IconButton size="small" onClick={alCerrar} aria-label="Cerrar" sx={{ mt: -0.5, mr: -0.75 }}><CloseIcon fontSize="small" /></IconButton>
-          </Box>
-
-          <Box sx={{ px: 2, py: 1.5, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 1.1, minWidth: 0 }}>
-            <Fila icono={<ScheduleOutlinedIcon fontSize="small" />} texto={cuando(e)} fuerte />
-            {(e.lugar || e.modalidad) && <Fila icono={<PlaceOutlinedIcon fontSize="small" />} texto={[e.lugar, e.modalidad && e.modalidad !== 'presencial' ? e.modalidad : ''].filter(Boolean).join(' · ')} />}
-            {e.enlace && <Fila icono={<VideocamOutlinedIcon fontSize="small" />} texto={<Box component="a" href={e.enlace} target="_blank" rel="noopener" sx={{ color: 'primary.main', overflowWrap: 'anywhere' }}>{e.enlace.replace(/^https?:\/\//, '')}</Box>} />}
-            {(e.responsable || (e.participantes?.length ?? 0) > 0) && (
-              <Fila icono={<PeopleOutlineIcon fontSize="small" />} texto={[e.responsable ? `${e.responsable} (responsable)` : '', ...(e.participantes ?? []).map((p) => p.nombre)].filter(Boolean).join(', ')} />
-            )}
-            {e.descripcion && <Typography variant="body2" sx={{ color: 'text.primary', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'break-word', minWidth: 0, maxHeight: '12em', overflowY: 'auto' }}>{e.descripcion}</Typography>}
-            {(e.vinculos?.length ?? 0) > 0 && (
-              <Fila icono={<LinkOutlinedIcon fontSize="small" />} texto={(
-                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
-                  {e.vinculos.map((v) => {
-                    const ruta = rutaVinculo(v.id)
-                    return ruta
-                      ? <Chip key={v.id} size="small" clickable component={RouterLink} to={ruta} label={v.texto} sx={{ height: 'auto', minHeight: 22, fontSize: 11.5, bgcolor: PALETA.superficieMedia, maxWidth: '100%', '& .MuiChip-label': { whiteSpace: 'normal', overflowWrap: 'anywhere', py: 0.25 } }} />
-                      : <Chip key={v.id} size="small" label={v.texto} sx={{ height: 'auto', minHeight: 22, fontSize: 11.5, bgcolor: PALETA.superficieMedia, maxWidth: '100%', '& .MuiChip-label': { whiteSpace: 'normal', overflowWrap: 'anywhere', py: 0.25 } }} />
-                  })}
-                </Box>
-              )} />
-            )}
-          </Box>
-
-          {/* Pie: anterior y siguiente, la posición y «Abrir formulario». */}
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 1, pb: 1.25, pt: 0.25 }}>
-            <IconButton size="small" onClick={() => anterior && alIr(claveDe(anterior))} disabled={!anterior} aria-label="Evento anterior"><ChevronLeftIcon /></IconButton>
-            <Typography variant="caption" sx={{ color: 'text.secondary', fontVariantNumeric: 'tabular-nums', minWidth: 44, textAlign: 'center' }}>{i + 1} de {lista.length}</Typography>
-            <IconButton size="small" onClick={() => siguiente && alIr(claveDe(siguiente))} disabled={!siguiente} aria-label="Evento siguiente"><ChevronRightIcon /></IconButton>
-            <Box sx={{ flex: 1 }} />
-            <Button size="small" variant="contained" startIcon={<EditOutlinedIcon />} onClick={() => alFormulario(e)}>Abrir formulario</Button>
-          </Box>
-        </Box>
+        <>
+          <Fila icono={<ScheduleOutlinedIcon fontSize="small" />} texto={cuando(e)} fuerte />
+          {/* Solo con algo que decir: una actividad presencial sin lugar dejaba el icono con la fila vacía (2026-11-14). */}
+          {lugarYModalidad(e) && <Fila icono={<PlaceOutlinedIcon fontSize="small" />} texto={lugarYModalidad(e)} />}
+          {e.enlace && <Fila icono={<VideocamOutlinedIcon fontSize="small" />} texto={<Box component="a" href={e.enlace} target="_blank" rel="noopener" sx={{ color: 'primary.main', overflowWrap: 'anywhere' }}>{e.enlace.replace(/^https?:\/\//, '')}</Box>} />}
+          {(e.responsable || (e.participantes?.length ?? 0) > 0) && (
+            <Fila icono={<PeopleOutlineIcon fontSize="small" />} texto={[e.responsable ? `${e.responsable} (responsable)` : '', ...(e.participantes ?? []).map((p) => p.nombre)].filter(Boolean).join(', ')} />
+          )}
+          {e.descripcion && <Typography variant="body2" sx={SX_DESCRIPCION}>{e.descripcion}</Typography>}
+          {(e.vinculos?.length ?? 0) > 0 && <Fila icono={<LinkOutlinedIcon fontSize="small" />} texto={<Vinculados vinculos={e.vinculos} />} />}
+        </>
       )}
-    </Dialog>
-  )
-}
-
-function Fila({ icono, texto, fuerte }: { icono: React.ReactNode; texto: React.ReactNode; fuerte?: boolean }) {
-  return (
-    <Box sx={{ display: 'flex', gap: 1.25, alignItems: 'flex-start', color: 'text.secondary' }}>
-      <Box sx={{ display: 'flex', mt: '1px', flexShrink: 0 }}>{icono}</Box>
-      <Typography variant="body2" component="div" sx={{ color: fuerte ? 'text.primary' : 'text.secondary', fontWeight: fuerte ? 600 : 400, overflowWrap: 'anywhere', wordBreak: 'break-word', minWidth: 0, flex: 1 }}>{texto}</Typography>
-    </Box>
+    </TarjetaRapida>
   )
 }

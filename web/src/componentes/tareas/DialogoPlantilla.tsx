@@ -70,21 +70,21 @@ export default function DialogoPlantilla({ abierto, alCerrar, vinculosIniciales 
   return (
     <Dialog open={abierto} onClose={alCerrar} maxWidth="md" fullWidth fullScreen={celular}>
       <DialogTitle>Crear desde una plantilla</DialogTitle>
-      <DialogContent dividers sx={{ display: 'grid', gap: 2 }}>
+      <DialogContent dividers sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 2 }}>
         {error && <Alert severity="error">{error}</Alert>}
-        <Box sx={{ display: 'grid', gap: 1, gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' } }}>
+        <Box sx={{ display: 'grid', gap: 1, gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))' } }}>
           {op?.plantillas.map((x) => (
             <ButtonBase
               key={x.clave}
               onClick={() => setClave(x.clave)}
               sx={{ display: 'block', textAlign: 'left', p: 1.5, borderRadius: 2, border: '1.5px solid', borderColor: clave === x.clave ? 'primary.main' : 'divider', bgcolor: clave === x.clave ? PALETA.guindaSuave : 'background.paper' }}
             >
-              <Typography sx={{ fontWeight: 650, fontSize: 14.5 }}>{x.nombre}</Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ fontSize: 12.5 }}>{x.descripcion}</Typography>
+              <Typography sx={{ fontWeight: 600, fontSize: 14 }}>{x.nombre}</Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ fontSize: 13 }}>{x.descripcion}</Typography>
             </ButtonBase>
           ))}
         </Box>
-        <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' } }}>
+        <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))' } }}>
           <TextField type="date" label={p?.referencia ?? 'Fecha de referencia'} value={fecha} onChange={(e) => setFecha(e.target.value)} InputLabelProps={{ shrink: true }} />
           <TextField select label="Responsable" value={responsable} onChange={(e) => setResponsable(e.target.value === '' ? '' : Number(e.target.value))}>
             <MenuItem value=""><em>Yo</em></MenuItem>
@@ -100,9 +100,9 @@ export default function DialogoPlantilla({ abierto, alCerrar, vinculosIniciales 
             {p.pasos.map((s) => {
               const dia = isoDia(sumarDias(desdeIso(fecha), s.dias))
               return (
-                <Box key={s.texto} sx={{ display: 'flex', gap: 1, fontSize: 13.5, py: 0.25 }}>
+                <Box key={s.texto} sx={{ display: 'flex', gap: 1, fontSize: 14, py: 0.25 }}>
                   <Box sx={{ width: 92, flexShrink: 0, color: dia < hoy ? PALETA.error : 'text.secondary' }}>{textoPlazo(dia, null, hoy)}</Box>
-                  <Box>{s.texto}</Box>
+                  <Box sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>{s.texto}</Box>
                 </Box>
               )
             })}

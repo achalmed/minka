@@ -22,6 +22,9 @@ export function iniciales(nombre: string): string {
   return (a + b).toUpperCase()
 }
 
+/** «María Quispe Rojas» → «María»: el nombre de pila, el texto tenue junto a las iniciales de una ficha. */
+export const nombreDePila = (nombre: string): string => nombre.trim().split(/\s+/)[0] ?? ''
+
 // --- el aviso breve y la cola sin conexión (del anfitrión) -----------------------------------------------------
 export const SE_GUARDARA = 'Se guardará cuando vuelva la conexión.'
 
@@ -143,3 +146,39 @@ export function usePausaTrasLeer(listo: boolean, ms = 800): boolean {
   }, [listo, ms])
   return pausa
 }
+
+/** Hay un puntero fino (ratón o panel táctil) como puntero principal (2026-11-13). En el celular no: allí arrastrar una
+ *  tarjeta compite con la pulsación larga de Android y deja un arrastre fantasma; se mueve con «⋮». Sigue los cambios
+ *  (una tableta a la que se le conecta un ratón). */
+export function usePunteroFino(): boolean {
+  const consulta = '(pointer: fine)'
+  const leer = () => typeof window === 'undefined' || typeof window.matchMedia !== 'function' || window.matchMedia(consulta).matches
+  const [fino, setFino] = useState(leer)
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const m = window.matchMedia(consulta)
+    const alCambiar = () => setFino(m.matches)
+    m.addEventListener('change', alCambiar)
+    return () => m.removeEventListener('change', alCambiar)
+  }, [])
+  return fino
+}
+
+/** El `sx` de un `Desplazable` de Tiqsi que, en táctil o en pantalla angosta, deja pasar el desplazamiento a la página
+ *  al llegar a su borde (su caja interna trae `overscrollBehavior: contain`, que en el celular atrapa el dedo). */
+export const DEJAR_PASAR_DESPLAZAMIENTO = {
+  '@media (pointer: coarse), (max-width: 599.95px)': { '& > :first-of-type': { overscrollBehaviorY: 'auto' } },
+} as const
+
+// --- campos de una sola línea que crecen hacia abajo (2026-11-13) -------------------------------------------------
+/** Un dato de una línea (el título de una tarea o de un evento, un paso) se muestra entero en varias líneas, pero no
+ *  guarda saltos: lo pegado con saltos se junta con un espacio. Los espacios del final quedan (se está escribiendo). */
+export const sinSaltos = (texto: string): string => texto.replace(/[ \t]*[\r\n]+[ \t]*/g, ' ')
+
+/** Intro en un campo así no inserta un salto (antes, de una línea, tampoco hacía nada). */
+export const sinIntro = (e: { key: string; preventDefault: () => void; nativeEvent: { isComposing?: boolean } }): void => {
+  if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.preventDefault()
+}
+
+/** Lo común de esos campos: el `multiline` que crece con el contenido hasta seis renglones. */
+export const UNA_LINEA_QUE_CRECE = { multiline: true, minRows: 1, maxRows: 6 } as const

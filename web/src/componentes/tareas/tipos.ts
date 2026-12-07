@@ -48,6 +48,10 @@ export interface Tarea {
   vence_hora: string | null
   con_hora: boolean
   vencida: boolean
+  /** Una reunión o un evento cuya fecha ya pasó (no vence); lo decide el servidor (2026-11-24). */
+  pasada?: boolean
+  /** Es algo que se celebra en una fecha (reunión, foro…) y no un encargo; lo decide el servidor. */
+  actividad?: boolean
   lista_id: number | null
   lista: string
   lista_color: string
@@ -63,6 +67,8 @@ export interface Tarea {
   entregable_texto: string
   vinculos: Vinculo[]
   origen: string
+  /** La creó el sistema (trámite, Yachay, reglas) y no una persona; la decide el servidor (2026-11-09). */
+  automatica?: boolean
   /** Matriz de Eisenhower: lo marca una persona; el cuadrante lo calcula el servidor. */
   importante?: boolean
   cuadrante?: Cuadrante
@@ -114,6 +120,9 @@ export interface OpcionesTareas {
   usuarios: UsuarioOpcion[]
   listas: ListaTareas[]
   etiquetas: string[]
+  /** Listas genéricas que se crean al elegirlas y etiquetas por grupo (2026-11-09). */
+  listas_sugeridas?: { nombre: string; descripcion: string }[]
+  etiquetas_sugeridas?: { grupo: string; etiquetas: string[] }[]
   yo: number
   puede_escribir: boolean
 }
@@ -129,10 +138,16 @@ export interface Participante {
 }
 
 export interface Recurrencia {
-  frecuencia: 'semanal' | 'diaria'
+  /** Desde el 2026-11-09 también mensual (el mismo día, o «el segundo martes», «el último viernes») y anual. */
+  frecuencia: 'semanal' | 'diaria' | 'mensual' | 'anual'
   intervalo?: number
   dias?: number[]
   hasta?: string | null
+  /** Termina tras estas repeticiones (en vez de `hasta`). */
+  veces?: number | null
+  /** Mensual: el mismo día del mes, o una posición (1 a 4; -1 = el último) del día de la semana del inicio. */
+  modo?: 'dia' | 'posicion'
+  posicion?: number | null
 }
 
 export interface EventoAgenda {
@@ -149,6 +164,8 @@ export interface EventoAgenda {
   enlace: string
   recurrencia: Recurrencia | null
   excepciones: string[]
+  /** Lo que cada fecha de una serie tiene de suyo (2026-11-11): su responsable, su título, su agenda. */
+  ocurrencias?: Record<string, { responsable_id?: number; titulo?: string; descripcion?: string; estado?: string; estado_desde?: string }>
   responsable_id: number | null
   responsable: string
   participantes: Participante[]
@@ -162,16 +179,30 @@ export interface EventoAgenda {
   actualizado_por?: number | null
   actualizado_por_nombre?: string
   actualizado_en?: string | null
+  /** Una solicitud que se puso en el calendario, tenue y con su etiqueta (2026-11-24). */
+  puesta_en_calendario?: boolean
   /** Solo en `/api/agenda/por-confirmar`: la fecha ya pasó y lo que ya ocupa esa hora. */
   pasado?: boolean
   choques?: { clave: string; titulo: string; desde: string; hasta: string; gravedad: string; comparten: string[] }[]
+  /** Solo en `/api/agenda/por-confirmar` (2026-11-23, sus filtros): de dónde vino («mesa», «documentos», «reunion»,
+   *  «manual») y la organización que envía el recibido vinculado (o quien firma). */
+  origen_solicitud?: string
+  origen_solicitud_nombre?: string
+  remitente?: string
   /** Solo en las ocurrencias de `/api/agenda/eventos`. */
   clave?: string
   ocurrencia?: string
   serie_inicio?: string
   choque?: boolean
+  /** Una sesión ordinaria en un día de la Semana de representación (2026-10-31): el rótulo de la semana. En
+   *  `eventos`, la que sí se realiza (reactivada o con la regla apagada); en `omitidas`, la que no va. */
+  semana?: string
   /** Minutos antes del inicio; null = por omisión del tipo; 0 = sin recordatorio. */
   recordatorio_minutos?: number | null
+  /** Los que valen (2026-11-09): minutos antes (0 = a la hora); [] = ninguno; null = los del tipo. */
+  recordatorios?: number[] | null
+  /** La repetición en palabras, del servidor: «Cada mes, el segundo martes, hasta el 15/12/2027». */
+  repeticion?: string
 }
 
 export interface Choque {
@@ -196,10 +227,11 @@ export interface OpcionesAgenda {
   puede_escribir: boolean
 }
 
-export const ESTADOS_TAREA: { clave: EstadoTarea; nombre: string; color: string }[] = [
+/** «En espera» se llama por lo que es desde el 2026-11-09 (ningún flujo automático la usa): algo que depende de otro. */
+export const ESTADOS_TAREA: { clave: EstadoTarea; nombre: string; color: string; ayuda?: string }[] = [
   { clave: 'por_hacer', nombre: 'Por hacer', get color() { return PALETA.borrador } },
   { clave: 'en_curso', nombre: 'En curso', get color() { return PALETA.enRevision } },
-  { clave: 'en_espera', nombre: 'En espera', get color() { return PALETA.aviso } },
+  { clave: 'en_espera', nombre: 'Esperando a otros', get color() { return PALETA.aviso }, ayuda: 'Depende de alguien más: una respuesta, una firma, un dato.' },
   { clave: 'hecha', nombre: 'Hecha', get color() { return PALETA.exito } },
   { clave: 'cancelada', nombre: 'Cancelada', get color() { return PALETA.apagado } },
 ]
@@ -215,14 +247,16 @@ export const PRIORIDADES: { clave: Prioridad; nombre: string; color: string }[] 
 export const COLOR_PRIORIDAD = alUsar(PRIORIDADES.map((p) => p.clave), (k) => PRIORIDADES.find((p) => p.clave === k)!.color)
 
 /** El tono de cada tipo de evento (la hora, el punto, la leyenda): oscuro y apagado, legible sobre blanco. */
-const COLOR_TIPO_CLARO: Record<string, string> = {
-  pleno: '#8A6F4E', // crema
-  comision: '#5E6B7A', // piedra
-  despacho: '#5F7362', // salvia
-  externa: '#7D6A60', // taupe
-  semana_representacion: '#8F7038', // arena
+// Cada tono da ≥ 4,5:1 sobre su pastel, el fondo y la superficie (WCAG 1.4.3); oscurecidos en OKLCH, mismo matiz
+// (2026-11-13; qillqa/docs/plataforma/rediseno-macos.md §Todas las disciplinas).
+export const COLOR_TIPO_CLARO: Record<string, string> = {
+  pleno: '#7D6241', // crema
+  comision: '#5A6776', // piedra
+  despacho: '#586C5B', // salvia
+  externa: '#746158', // taupe
+  semana_representacion: '#7D5F26', // arena
   medio: '#5D5D62', // gris
-  otro: '#6F6F74',
+  otro: '#69696E',
 }
 /** En la oscura, el mismo matiz subido de luz: legible sobre el pastel apagado y sobre el fondo. */
 const COLOR_TIPO_OSCURO: Record<string, string> = {
@@ -236,7 +270,7 @@ const COLOR_TIPO_OSCURO: Record<string, string> = {
 }
 
 /** El fondo pastel de cada tipo (bloques del día y la semana, chips del tipo): el texto va en tinta. */
-const FONDO_TIPO_CLARO: Record<string, string> = {
+export const FONDO_TIPO_CLARO: Record<string, string> = {
   pleno: '#EFE7D8',
   comision: '#E4E7EC',
   despacho: '#E5EAE3',
@@ -282,6 +316,14 @@ export interface Feriado {
 }
 
 export type Cuadrante = 'hacer' | 'planificar' | 'delegar' | 'despues'
+
+/** Los cuatro cuadrantes de Eisenhower, en el orden de la matriz (la ficha y la matriz hablan el mismo idioma). */
+export const CUADRANTES: { clave: Cuadrante; titulo: string; ayuda: string; color: string }[] = [
+  { clave: 'hacer', titulo: 'Hacer ahora', ayuda: 'Urgente e importante', get color() { return PALETA.guinda } },
+  { clave: 'planificar', titulo: 'Planificar', ayuda: 'Importante, sin apuro', get color() { return PALETA.dorado } },
+  { clave: 'delegar', titulo: 'Delegar', ayuda: 'Urgente, poco importante', get color() { return PALETA.textoSecundario } },
+  { clave: 'despues', titulo: 'Después', ayuda: 'Ni urgente ni importante', get color() { return PALETA.textoTenue } },
+]
 
 /** Misma regla que servicios/tareas_reglas.py::cuadrante (para mover sin esperar al servidor). */
 export function cuadranteDe(t: Pick<Tarea, 'vence_en' | 'prioridad' | 'importante'>, ahora = Date.now()): Cuadrante {

@@ -8,7 +8,7 @@ con el anfitrión mínimo de Tiqsi, o dentro de una plataforma que lo monte por 
 **Recorrido interactivo:** <https://achalmed.github.io/minka/> (el código del sitio está en [`sitio/`](sitio/)).
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -e '.[pruebas,sola]'   # requiere tiqsi
+/usr/bin/python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -e '.[pruebas,sola]'   # requiere tiqsi
 .venv/bin/python -m pytest -q tests
 npm install && npm run web:construir && npm run web:pruebas
 MINKA_DATABASE_URL=postgresql+asyncpg://…/minka JWT_SECRET=<32 o más caracteres> MINKA_WEB=web/dist \

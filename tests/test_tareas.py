@@ -80,6 +80,27 @@ def test_plazo_con_y_sin_hora():
     assert r.plazo(None, None, LIMA) == (None, False)
 
 
+def test_una_reunion_que_paso_no_esta_vencida():
+    """2026-11-24, Edison: «ese evento ya se habrá llevado a cabo»."""
+    from types import SimpleNamespace as N
+
+    ahora = datetime(2026, 11, 24, 21, 0, tzinfo=LIMA)
+    hace_un_mes = datetime(2026, 10, 23, 10, 0, tzinfo=LIMA)
+    t = lambda titulo, cuando=hace_un_mes, **k: N(**{"titulo": titulo, "vence_en": cuando, "con_hora": True, "estado": "por_hacer", "origen": "qillqa", "clase": "", **k})
+    foro, oficio = t("Asistir al foro de pensiones"), t("Revisar el trámite del oficio")
+    assert r.vencida_o_pasada(foro, ahora, LIMA) == (False, True) and r.ya_paso(foro, ahora, LIMA)
+    assert r.vencida_o_pasada(oficio, ahora, LIMA) == (True, False) and not r.ya_paso(oficio, ahora, LIMA)
+    # La de hoy a las 10 ya pasó, pero sigue a la vista todo el día; la de mañana, nada.
+    hoy = t("Reunión con el gremio", datetime(2026, 11, 24, 10, 0, tzinfo=LIMA))
+    assert r.vencida_o_pasada(hoy, ahora, LIMA) == (False, True) and not r.ya_paso(hoy, ahora, LIMA)
+    assert r.vencida_o_pasada(t("Reunión", datetime(2026, 11, 25, 10, 0, tzinfo=LIMA)), ahora, LIMA) == (False, False)
+    # Lo que crea el sistema y lo que una persona marcó interno son encargos: vencen.
+    assert r.vencida_o_pasada(t("Reunión con el gremio", origen="automatica"), ahora, LIMA) == (True, False)
+    assert r.vencida_o_pasada(t("Reunión con el gremio", clase="interna"), ahora, LIMA) == (True, False)
+    assert r.vencida_o_pasada(t("Enviar el acta", clase=""), ahora, LIMA) == (True, False)
+    assert r.vencida_o_pasada(t("Asistir al foro", estado="hecha"), ahora, LIMA) == (False, False)
+
+
 def test_vencida():
     ahora = datetime(2026, 10, 6, 20, 0, tzinfo=LIMA).astimezone(timezone.utc)
     # Con hora: vence a esa hora.
@@ -149,3 +170,31 @@ def test_parecido_de_titulos():
     # Otro número de oficio: no es la misma tarea.
     assert r.parecido("Firmar y subir el firmado de Oficio N°0149", "Firmar y subir el firmado de Oficio N°0151") == 0.0
     assert r.parecido("Comprar pasajes", "Redactar el informe") < r.UMBRAL_PARECIDO
+
+
+def test_terminos_de_busqueda_sin_tildes_y_por_palabra():
+    assert r.terminos_busqueda("  Reunión   COMISIÓN ") == ["reunion", "comision"]
+    assert r.terminos_busqueda("año añadido") == ["ano", "anadido"]  # la ñ como n, igual que translate en la base
+    assert r.terminos_busqueda("oficio Oficio") == ["oficio"]
+    assert r.terminos_busqueda("100% a_b") == ["100%", "a_b"]  # strpos en la base: no hay comodines
+    assert r.terminos_busqueda("") == [] and r.terminos_busqueda(None) == []
+    # translate() de la base: cada letra con tilde tiene su par, y el término normalizado ya está «traducido».
+    assert len(r.CON_TILDE) == len(r.SIN_TILDE)
+    tabla = str.maketrans(r.CON_TILDE, r.SIN_TILDE)
+    assert "Comisión de Educación: reunión del año".lower().translate(tabla) == "comision de educacion: reunion del ano"
+
+
+def test_busqueda_en_la_base_quita_tildes_y_exige_cada_palabra():
+    """La condición que arma `acciones.tareas`, compilada para PostgreSQL."""
+    from sqlalchemy import and_, select
+    from sqlalchemy.dialects import postgresql
+
+    from minka.acciones import condiciones_busqueda
+    from minka.modelos import Tarea
+
+    assert condiciones_busqueda("  ") == []
+    consulta = select(Tarea.id).where(and_(*condiciones_busqueda("Reunión comisión")))
+    compilada = consulta.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
+    sql = str(compilada)
+    assert sql.count("strpos(translate(lower(") == 4 and sql.count(" OR ") == 2 and " AND " in sql
+    assert "'reunion'" in sql and "'comision'" in sql and "LIKE" not in sql

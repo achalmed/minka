@@ -71,6 +71,9 @@ export default function SelectorVinculos({ valor, alCambiar, deshabilitado }: { 
       value={valor}
       loading={cargando}
       filterOptions={(x) => x}
+      // Un vínculo largo («Recibido: Oficio N° …») no ensancha la ficha: la chip se corta con elipsis al ancho del campo
+      // (y a 280 px en pantallas anchas). La regla va en la raíz: la de MUI («calc(100% - 6px)») pisa un sx de la chip.
+      sx={{ minWidth: 0, '& .MuiAutocomplete-tag': { maxWidth: 'min(280px, calc(100% - 6px))' } }}
       groupBy={(o) => ('grupo' in o ? o.grupo : '')}
       getOptionLabel={(o) => o.texto}
       isOptionEqualToValue={(a, b) => a.id === b.id}
@@ -100,7 +103,6 @@ export default function SelectorVinculos({ valor, alCambiar, deshabilitado }: { 
               label={v.texto}
               title={`${NOMBRE_PREFIJO[v.id.split(':')[0]] ?? ''}: ${v.texto}`}
               onClick={ruta ? () => navegar(ruta) : undefined}
-              sx={{ maxWidth: 280 }}
             />
           )
         })

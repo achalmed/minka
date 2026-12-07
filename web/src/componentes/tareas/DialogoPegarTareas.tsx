@@ -195,7 +195,7 @@ export default function DialogoPegarTareas({ abierto, alCerrar, alRegistrado, te
                       onChange={(e) => setResponsables((r) => ({ ...r, [f.n]: e.target.value === '' ? '' : Number(e.target.value) }))}
                       SelectProps={{ displayEmpty: true }}
                       inputProps={{ 'aria-label': `Responsable de ${t.titulo}` }}
-                      sx={{ maxWidth: { sm: 280 }, '& .MuiSelect-select': { py: 0.6, fontSize: 13.5 }, bgcolor: 'background.paper' }}
+                      sx={{ maxWidth: { sm: 280 }, '& .MuiSelect-select': { py: 0.6, fontSize: 14 }, bgcolor: 'background.paper' }}
                     >
                       <MenuItem value="">Sin responsable</MenuItem>
                       {usuarios.map((u) => <MenuItem key={u.id} value={u.id}>{u.nombre}</MenuItem>)}

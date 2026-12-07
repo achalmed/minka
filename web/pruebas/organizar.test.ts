@@ -72,3 +72,48 @@ test('las tareas del trámite se leen cortas y se agrupan por paso', () => {
   assert.equal(textoCruces(1), '1 cruce de horario')
   assert.equal(textoCruces(4), '4 cruces de horario')
 })
+
+// --- 2026-11-09: a mano o automáticas, lo nuevo arriba y la ficha en el idioma de la matriz ---------------------------
+
+test('a mano son las que entran por una persona; el campo del servidor manda', async () => {
+  const { esAutomatica, filtrarProcedencia, contarProcedencias } = await import('../src/componentes/tareas/organizar.ts')
+  const ts = [t(1), t(2, { origen: 'inteligencia' }), t(3, { origen: 'automatica' }), t(4, { origen: 'pegado' }), t(5, { origen: 'regla', automatica: false })]
+  assert.deepEqual(filtrarProcedencia(ts, 'manuales').map((x) => x.id), [1, 4, 5])
+  assert.deepEqual(filtrarProcedencia(ts, 'automaticas').map((x) => x.id), [2, 3])
+  assert.equal(filtrarProcedencia(ts, 'todas').length, 5)
+  assert.deepEqual(contarProcedencias(ts), { manuales: 3, automaticas: 2, todas: 5 })
+  assert.equal(esAutomatica({ origen: 'inteligencia' }), true)
+})
+
+test('una tarea nueva a mano queda arriba de su columna y antes que lo de Yachay', () => {
+  const ts = [t(1, { origen: 'inteligencia', orden: 0 }), t(2, { orden: 3 }), t(7, { orden: -1 })]
+  assert.deepEqual(ordenColumna(ts).map((x) => x.id), [7, 2, 1])
+})
+
+test('la matriz: a mano primero, luego por plazo y lo reciente antes', async () => {
+  const { ordenMatriz } = await import('../src/componentes/tareas/organizar.ts')
+  const ts = [t(1, { origen: 'automatica', vence_en: '2026-11-01' }), t(2, { vence_en: '2026-11-20' }), t(3), t(4)]
+  assert.deepEqual(ordenMatriz(ts).map((x) => x.id), [2, 4, 3, 1])
+})
+
+test('la ficha elige un cuadrante y guarda importancia y urgencia', async () => {
+  const { cuadranteElegido, valoresDeCuadrante, cambioPara } = await import('../src/componentes/tareas/organizar.ts')
+  for (const c of ['hacer', 'planificar', 'delegar', 'despues'] as const) assert.equal(cuadranteElegido(valoresDeCuadrante(c)), c)
+  assert.equal(cuadranteElegido({ prioridad: 'alta', importante: false }), 'planificar')
+  assert.equal(cuadranteElegido({ prioridad: 'baja', importante: false }), 'despues')
+  assert.deepEqual(cambioPara({ prioridad: 'normal', vence_en: null }, 'hacer'), { importante: true, prioridad: 'urgente' })
+})
+
+test('el título de una tarjeta: qué hay que hacer y, aparte, el asunto', async () => {
+  const { partesTitulo } = await import('../src/componentes/tareas/organizar.ts')
+  assert.deepEqual(partesTitulo('Enviar por mesa de partes Oficio N°0251-2026 · Solicita reunión · segunda vez'),
+    { que: 'Enviar por mesa de partes Oficio N°0251-2026', asunto: 'Solicita reunión · segunda vez' })
+  assert.deepEqual(partesTitulo('chaclacayo'), { que: 'chaclacayo', asunto: '' })
+})
+
+test('lo de la agenda se distingue de una tarea', async () => {
+  const { esDeAgenda } = await import('../src/componentes/tareas/organizar.ts')
+  assert.ok(esDeAgenda({ clase: 'externa' }))                        // «Asistir al foro…», «Reunión con…»
+  assert.ok(!esDeAgenda({ clase: 'interna' }))                       // «Enviar por mesa de partes…»
+  assert.ok(!esDeAgenda({ clase: 'externa', actividad: false }))     // «Enviar el acta», vinculada a la reunión
+})

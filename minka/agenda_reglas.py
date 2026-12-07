@@ -1,10 +1,10 @@
-"""Reglas PURAS de la Agenda (2026-10-06): tipos y estados de evento, recurrencia semanal
-simple, detección de choques y calendario ICS (RFC 5545) de ida y vuelta. Sin base de datos:
+"""Reglas PURAS de la Agenda (2026-10-06): tipos y estados de evento, recurrencia (diaria,
+semanal, mensual y anual desde el 2026-11-09), detección de choques y calendario ICS (RFC 5545) de ida y vuelta. Sin base de datos:
 se prueban en backend/tests/test_agenda.py. Sin dependencias: el ICS se escribe y se lee a
 mano (lo justo para Google Calendar, Outlook, Thunderbird y Super Productivity).
 
 Recurrencia: {"frecuencia": "semanal", "intervalo": 1, "dias": [1, 2], "hasta": "2026-12-15"}
-con 0 = lunes … 6 = domingo; «diaria» equivale a semanal todos los días. Las ocurrencias se
+con 0 = lunes … 6 = domingo; las demás formas, en `limpiar_recurrencia`. Las ocurrencias se
 calculan en la HORA LOCAL de la entidad (una sesión de las 15:00 sigue a las 15:00 aunque
 cambie el horario de verano en otra zona) y se devuelven con zona.
 """
@@ -12,6 +12,7 @@ cambie el horario de verano en otra zona) y se devuelven con zona.
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo
 
@@ -49,9 +50,83 @@ _DIAS_ICS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
 MAX_OCURRENCIAS = 2000
 
 
+# --- la Semana de representación: sin sesiones ordinarias (2026-10-31) -------------------------
+# Edison: «dentro de la semana de representación no hay sesión ordinaria». Una ORDINARIA es una SERIE del
+# Pleno o de una comisión (lo que se repite cada semana; una extraordinaria se agenda suelta). Su ocurrencia en
+# un día de una Semana se omite sola, se muestra aparte y se puede reactivar; la regla entera se apaga en el
+# ajuste «agenda_ordinarias_en_sr» ({"omitir": bool, "reactivadas": ["<id>:<fecha>"]}).
+
+
+# Una serie del Pleno cargada con otro tipo (2026-11-01: «PLENO DE SESIÓN» como reunión en el despacho) también es
+# ordinaria: se reconoce por el título, sin tildes ni mayúsculas.
+_ORDINARIA_POR_TITULO = re.compile(r"\b(pleno|sesion ordinaria)\b")
+
+
+def _sin_tildes(texto: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", (texto or "").lower()) if unicodedata.category(c) != "Mn")
+
+
+def es_ordinaria(tipo: str | None, recurrencia: dict | None, titulo: str = "") -> bool:
+    return bool(recurrencia) and (tipo in TIPOS_OFICIALES or bool(_ORDINARIA_POR_TITULO.search(_sin_tildes(titulo))))
+
+
+def dias_de_semanas(semanas: list[dict], desde: date, hasta: date) -> dict[str, str]:
+    """{fecha ISO: rótulo} de los días de [desde, hasta] que caen en alguna semana ({inicio, fin, rotulo}, fechas
+    ISO; sin fin, un solo día). Una semana mal escrita se ignora. Pura."""
+    dias: dict[str, str] = {}
+    for s in semanas or []:
+        try:
+            ini = date.fromisoformat(str(s.get("inicio") or "")[:10])
+            fin = date.fromisoformat(str(s.get("fin") or "")[:10]) if s.get("fin") else ini
+        except ValueError:
+            continue
+        d = max(ini, desde)
+        while d <= min(fin, hasta):
+            dias.setdefault(d.isoformat(), str(s.get("rotulo") or "Semana de representación"))
+            d += timedelta(days=1)
+    return dias
+
+
+def ajuste_sr(valor) -> dict:
+    """El ajuste limpio; sin guardar, se omite. Pura."""
+    v = valor if isinstance(valor, dict) else {}
+    reactivadas = sorted({str(x) for x in v.get("reactivadas") or [] if re.fullmatch(r"\d+:\d{4}-\d{2}-\d{2}", str(x))})
+    return {"omitir": v.get("omitir") is not False, "reactivadas": reactivadas}
+
+
+def en_semana(evento_id: int, tipo: str | None, recurrencia: dict | None, fecha: str, dias: dict[str, str],
+              ajuste: dict, titulo: str = "") -> tuple[str, bool]:
+    """(rótulo de la semana, ¿se omite?) de una ocurrencia; ('', False) si no es una ordinaria en una Semana. Pura."""
+    rotulo = dias.get(fecha, "") if es_ordinaria(tipo, recurrencia, titulo) else ""
+    if not rotulo:
+        return "", False
+    return rotulo, ajuste["omitir"] and f"{evento_id}:{fecha}" not in ajuste["reactivadas"]
+
+
 def en_calendario(estado: str | None) -> bool:
     """¿Va al calendario (y a todo lo que lo alimenta)? Todo menos una solicitud."""
     return (estado or "confirmado") not in SOLICITUD
+
+
+# De dónde viene lo que espera en «Por confirmar» (2026-11-23, Edison: «filtros que la secretaria pueda usar»): por qué
+# camino llegó la solicitud, en el orden en que la lista los ofrece.
+ORIGENES_SOLICITUD = {"mesa": "Mesa de partes", "documentos": "Gestión documental", "reunion": "Solicitud de reunión",
+                      "manual": "Manual"}
+
+
+def origen_de_solicitud(origen: str | None, vinculos: list[str] | None, externo_id: str | None = "") -> str:
+    """La clave de `ORIGENES_SOLICITUD` de una solicitud (pura): lo que vino con un recibido, de la Mesa de partes; lo
+    detectado en un documento propio o vinculado a él, de Gestión documental; lo pedido por el chat o el bot, una
+    solicitud de reunión; lo demás, lo que alguien anotó a mano en la Agenda."""
+    destinos = [str(v) for v in vinculos or []]
+    externo = str(externo_id or "")
+    if any(v.startswith("entrada:") for v in destinos) or externo.startswith("entrada:"):
+        return "mesa"
+    if origen == "detectado" or externo.startswith("doc:") or any(v.startswith("doc:") for v in destinos):
+        return "documentos"
+    if origen in ("chat", "telegram", "bot"):
+        return "reunion"
+    return "manual"
 
 
 def anunciable(estado: str | None) -> bool:
@@ -68,28 +143,109 @@ def estado_de_pegado(confirmacion: str | None) -> str:
 # --- recurrencia ---------------------------------------------------------------------------
 
 
+FRECUENCIAS = ("diaria", "semanal", "mensual", "anual")
+INTERVALO_MAXIMO = 99
+VECES_MAXIMO = 999
+
+
 def limpiar_recurrencia(r) -> dict | None:
-    """Normaliza la recurrencia que llega del cliente; None si no hay o no es válida."""
+    """Normaliza la recurrencia que llega del cliente; None si no hay o no es válida.
+
+    Desde el 2026-11-09 (Edison: «“Se repite” debe darme más opciones»), además de la semanal:
+    «diaria» cada N días; «laborables» (se guarda como semanal de lunes a viernes); «mensual» el
+    mismo día del mes (`modo` «dia»; el 31 cae el último día de los meses cortos) o en una posición
+    (`modo` «posicion», `posicion` 1 a 4 o -1 = el último: «el segundo martes», «el último viernes»);
+    «anual» el mismo día cada N años (el 29 de febrero, el 28 en los años comunes). Termina en
+    `hasta` (fecha) o tras `veces` repeticiones (cuentan también las fechas omitidas, como en RFC 5545).
+    """
     if not isinstance(r, dict):
         return None
     frecuencia = str(r.get("frecuencia") or "").lower()
-    if frecuencia not in ("semanal", "diaria"):
+    if frecuencia == "laborables":
+        r = {**r, "dias": [0, 1, 2, 3, 4], "intervalo": 1}
+        frecuencia = "semanal"
+    if frecuencia not in FRECUENCIAS:
         return None
+    try:
+        intervalo = max(1, min(INTERVALO_MAXIMO, int(r.get("intervalo") or 1)))
+    except (TypeError, ValueError):
+        intervalo = 1
     if frecuencia == "diaria":
         dias = list(range(7))
-        intervalo = 1
-    else:
+    elif frecuencia == "semanal":
         dias = sorted({int(d) for d in (r.get("dias") or []) if str(d).lstrip("-").isdigit() and 0 <= int(d) <= 6})
-        try:
-            intervalo = max(1, min(8, int(r.get("intervalo") or 1)))
-        except (TypeError, ValueError):
-            intervalo = 1
+    else:
+        dias = []
     hasta = str(r.get("hasta") or "")[:10]
     try:
         hasta = date.fromisoformat(hasta).isoformat() if hasta else None
     except ValueError:
         hasta = None
-    return {"frecuencia": frecuencia, "intervalo": intervalo, "dias": dias, "hasta": hasta}
+    salida: dict = {"frecuencia": frecuencia, "intervalo": intervalo, "dias": dias, "hasta": hasta}
+    try:
+        veces = int(r.get("veces") or 0)
+    except (TypeError, ValueError):
+        veces = 0
+    if veces > 0:
+        salida["veces"] = min(veces, VECES_MAXIMO)
+    if frecuencia == "mensual":
+        modo = "posicion" if str(r.get("modo") or "") == "posicion" else "dia"
+        salida["modo"] = modo
+        if modo == "posicion":
+            try:
+                posicion = int(r.get("posicion") or 0)
+            except (TypeError, ValueError):
+                posicion = 0
+            salida["posicion"] = posicion if posicion in (1, 2, 3, 4, -1) else None
+    return salida
+
+
+def posicion_en_el_mes(dia: date) -> int:
+    """Qué número de su día de la semana es `dia` en su mes: 1 a 4, o -1 si es el último (pura)."""
+    if (dia + timedelta(days=7)).month != dia.month:
+        return -1
+    return (dia.day - 1) // 7 + 1
+
+
+def _ultimo_dia(anio: int, mes: int) -> int:
+    siguiente = date(anio + (mes == 12), mes % 12 + 1, 1)
+    return (siguiente - timedelta(days=1)).day
+
+
+def _dia_en_posicion(anio: int, mes: int, dia_semana: int, posicion: int) -> date:
+    if posicion == -1:
+        d = date(anio, mes, _ultimo_dia(anio, mes))
+        return d - timedelta(days=(d.weekday() - dia_semana) % 7)
+    primero = date(anio, mes, 1)
+    d = primero + timedelta(days=(dia_semana - primero.weekday()) % 7)
+    return d + timedelta(weeks=posicion - 1)
+
+
+def _fecha_k(r: dict, inicio: date, k: int) -> date:
+    """La k-ésima fecha de una serie diaria, mensual o anual (k = 0 es la primera vuelta)."""
+    n = r["intervalo"] * k
+    if r["frecuencia"] == "diaria":
+        return inicio + timedelta(days=n)
+    if r["frecuencia"] == "anual":
+        anio = inicio.year + n
+        return date(anio, inicio.month, min(inicio.day, _ultimo_dia(anio, inicio.month)))
+    total = inicio.month - 1 + n
+    anio, mes = inicio.year + total // 12, total % 12 + 1
+    if r.get("modo") == "posicion":
+        return _dia_en_posicion(anio, mes, inicio.weekday(), r.get("posicion") or posicion_en_el_mes(inicio))
+    return date(anio, mes, min(inicio.day, _ultimo_dia(anio, mes)))
+
+
+def _vuelta_inicial(r: dict, inicio: date, desde: date) -> int:
+    """Una vuelta k anterior a `desde` (para no recorrer la serie desde su inicio). Con `veces`, la 0."""
+    if r.get("veces") or desde <= inicio:
+        return 0
+    if r["frecuencia"] == "diaria":
+        return max(0, (desde - inicio).days // r["intervalo"] - 1)
+    meses = (desde.year - inicio.year) * 12 + desde.month - inicio.month
+    if r["frecuencia"] == "anual":
+        return max(0, (meses // 12) // r["intervalo"] - 1)
+    return max(0, meses // r["intervalo"] - 1)
 
 
 def ocurrencias(
@@ -115,14 +271,40 @@ def ocurrencias(
         return ocurrencias(inicio, fin, None, excepciones, desde, hasta, tz)
     local = inicio.astimezone(tz)
     hora = local.timetz().replace(tzinfo=None)
+    tope = date.fromisoformat(r["hasta"]) if r["hasta"] else None
+    veces = r.get("veces") or 0
+    desde_local = (desde - (duracion or DURACION_POR_OMISION)).astimezone(tz).date()
+    salida: list[tuple[datetime, datetime | None]] = []
+
+    def tomar(dia: date) -> None:
+        if dia.isoformat() in excluidas:
+            return
+        i = datetime.combine(dia, hora, tz)
+        if i < hasta and fin_efectivo(i) > desde:
+            salida.append((i, i + duracion if duracion is not None else None))
+
+    if r["frecuencia"] in ("diaria", "mensual", "anual"):
+        k = _vuelta_inicial(r, local.date(), desde_local)
+        contadas = 0
+        while len(salida) < MAX_OCURRENCIAS:
+            dia = _fecha_k(r, local.date(), k)
+            k += 1
+            if dia < local.date():
+                continue
+            if (tope and dia > tope) or datetime.combine(dia, time(0), tz) >= hasta:
+                break
+            contadas += 1
+            if veces and contadas > veces:
+                break
+            tomar(dia)
+        return salida
+
     dias = r["dias"] or [local.weekday()]
     intervalo = r["intervalo"]
-    tope = date.fromisoformat(r["hasta"]) if r["hasta"] else None
     lunes = local.date() - timedelta(days=local.weekday())
-    desde_local = (desde - (duracion or DURACION_POR_OMISION)).astimezone(tz).date()
-    semana = max(0, (desde_local - lunes).days // 7 - 1)
+    semana = 0 if veces else max(0, (desde_local - lunes).days // 7 - 1)
     semana -= semana % intervalo
-    salida: list[tuple[datetime, datetime | None]] = []
+    contadas = 0
     while len(salida) < MAX_OCURRENCIAS:
         base = lunes + timedelta(weeks=semana)
         if tope and base > tope:
@@ -133,13 +315,130 @@ def ocurrencias(
             dia = base + timedelta(days=d)
             if dia < local.date() or (tope and dia > tope):
                 continue
-            if dia.isoformat() in excluidas:
-                continue
-            i = datetime.combine(dia, hora, tz)
-            if i < hasta and fin_efectivo(i) > desde:
-                salida.append((i, i + duracion if duracion is not None else None))
+            contadas += 1
+            if veces and contadas > veces:
+                return salida
+            tomar(dia)
         semana += intervalo
     return salida
+
+
+def describir_recurrencia(recurrencia: dict | None, inicio_local: datetime) -> str:
+    """En palabras, para la tarjeta del chat y la ficha: «Cada semana: lun y mié, hasta el 15/12/2026» (pura)."""
+    r = limpiar_recurrencia(recurrencia)
+    if not r:
+        return ""
+    n = r["intervalo"]
+    f = r["frecuencia"]
+    if f == "diaria":
+        texto = "Todos los días" if n == 1 else f"Cada {n} días"
+    elif f == "semanal":
+        dias = r["dias"] or [inicio_local.weekday()]
+        if dias == [0, 1, 2, 3, 4] and n == 1:
+            texto = "De lunes a viernes"
+        else:
+            nombres = [_DIAS_CORTOS[d] for d in dias]
+            lista = nombres[0] if len(nombres) == 1 else ", ".join(nombres[:-1]) + " y " + nombres[-1]
+            texto = ("Cada semana" if n == 1 else "Cada dos semanas" if n == 2 else f"Cada {n} semanas") + f": {lista}"
+    elif f == "mensual":
+        cada = "Cada mes" if n == 1 else f"Cada {n} meses"
+        if r.get("modo") == "posicion":
+            pos = r.get("posicion") or posicion_en_el_mes(inicio_local.date())
+            texto = f"{cada}, el {_ORDINALES[pos]} {_DIAS_LARGOS[inicio_local.weekday()]}"
+        else:
+            texto = f"{cada}, el día {inicio_local.day}"
+    else:
+        texto = ("Cada año" if n == 1 else f"Cada {n} años") + f", el {inicio_local.day} de {_MESES[inicio_local.month - 1]}"
+    if r.get("veces"):
+        texto += f", {r['veces']} veces"
+    elif r["hasta"]:
+        texto += ", hasta el " + date.fromisoformat(r["hasta"]).strftime("%d/%m/%Y")
+    return texto
+
+
+_DIAS_CORTOS = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"]
+_DIAS_LARGOS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+_ORDINALES = {1: "primer", 2: "segundo", 3: "tercer", 4: "cuarto", -1: "último"}
+_MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+
+
+# --- recordatorios (varios, también en las series; 2026-11-09) ----------------------------------
+
+# Minutos antes del inicio con que se avisa un evento si no fija los suyos (2026-10-12; antes en tareas.py).
+MINUTOS_RECORDATORIO = {"pleno": 120, "comision": 120, "semana_representacion": 180, "medio": 60, "externa": 90, "despacho": 30, "otro": 60}
+# Un evento de todo el día se avisa la víspera a esta hora local (por omisión); con recordatorios propios, se cuentan
+# desde las 08:00 del día («A la hora» = 08:00; «Un día antes» = 08:00 de la víspera).
+HORA_AVISO_TODO_EL_DIA = 18
+HORA_DEL_DIA_COMPLETO = 8
+# Lo que ofrece la ficha (minutos): a la hora, 5, 10, 15 y 30 min, 1, 2 y 3 h, 1 y 2 días, una semana.
+OPCIONES_RECORDATORIO = (0, 5, 10, 15, 30, 60, 120, 180, 1440, 2880, 10080)
+MAX_MINUTOS_RECORDATORIO = 4 * 7 * 1440
+
+
+def limpiar_recordatorios(valores) -> list[int] | None:
+    """Minutos válidos, sin repetidos, del más lejano al más cercano; None si no es una lista (pura)."""
+    if not isinstance(valores, (list, tuple)):
+        return None
+    limpios = set()
+    for v in valores:
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= n <= MAX_MINUTOS_RECORDATORIO:
+            limpios.add(n)
+    return sorted(limpios, reverse=True)
+
+
+def recordatorios_de(lista: list | None, minutos_viejo: int | None) -> list[int] | None:
+    """Los recordatorios que valen: la lista propia; si no hay, el campo viejo (0 = ninguno); None = los del tipo."""
+    if lista is not None:
+        return limpiar_recordatorios(lista) or []
+    if minutos_viejo is None:
+        return None
+    return [] if minutos_viejo == 0 else [minutos_viejo]
+
+
+def momentos_de_aviso(inicio: datetime, todo_el_dia: bool, tipo: str, lista: list[int] | None, tz) -> list[tuple[int, datetime]]:
+    """Cuándo toca avisar una ocurrencia: [(minutos, momento)], del más temprano al más tardío. `lista` None = el
+    del tipo (un evento de todo el día, la víspera a las 18:00; se marca con minutos -1); [] = ninguno (pura)."""
+    if lista is None:
+        if todo_el_dia:
+            dia = inicio.astimezone(tz).date() - timedelta(days=1)
+            return [(-1, datetime.combine(dia, time(HORA_AVISO_TODO_EL_DIA), tz))]
+        m = MINUTOS_RECORDATORIO.get(tipo, 60)
+        return [(m, inicio - timedelta(minutes=m))]
+    base = datetime.combine(inicio.astimezone(tz).date(), time(HORA_DEL_DIA_COMPLETO), tz) if todo_el_dia else inicio
+    return sorted(((m, base - timedelta(minutes=m)) for m in lista), key=lambda x: x[1])
+
+
+def recordatorio_que_toca(momentos: list[tuple[int, datetime]], inicio: datetime, avisados: set[str], ahora: datetime,
+                          gracia: timedelta = timedelta(hours=1)) -> tuple[tuple[int, datetime] | None, list[str]]:
+    """De los recordatorios de UNA ocurrencia, el que toca mandar ahora y las claves que quedan avisadas. Si varios ya
+    vencieron sin avisarse (el evento se creó tarde, la API estuvo caída), solo se manda el más reciente: los demás se
+    dan por avisados, para no llenar el tema de avisos viejos. Nada si la ocurrencia empezó hace más de `gracia` (pura)."""
+    if inicio < ahora - gracia:
+        return None, []
+    clave = lambda m: f"{inicio.isoformat()}|{m}"  # noqa: E731
+    vencidos = [(m, t) for m, t in momentos if t <= ahora and clave(m) not in avisados]
+    if not vencidos:
+        return None, []
+    return vencidos[-1], [clave(m) for m, _ in vencidos]
+
+
+def describir_recordatorio(minutos: int) -> str:
+    """«2 h antes», «1 día antes», «a la hora» (pura)."""
+    if minutos <= 0:
+        return "a la hora"
+    if minutos % 10080 == 0:
+        n = minutos // 10080
+        return "1 semana antes" if n == 1 else f"{n} semanas antes"
+    if minutos % 1440 == 0:
+        n = minutos // 1440
+        return "1 día antes" if n == 1 else f"{n} días antes"
+    if minutos % 60 == 0:
+        return f"{minutos // 60} h antes"
+    return f"{minutos} min antes"
 
 
 # --- choques -------------------------------------------------------------------------------
@@ -175,6 +474,21 @@ def choques(ocs: list[dict]) -> list[dict]:
     return salida
 
 
+def claves_en_choque(propuestas: list[dict], confirmadas: list[dict]) -> set[str]:
+    """Las claves de las `propuestas` (por confirmar) que se superponen con algo confirmado o entre ellas (2026-11-24).
+    Recibe ocurrencias serializadas (inicio y fin en ISO). Pura."""
+    def una(o: dict) -> dict:
+        return {"clave": o["clave"], "id": o["id"], "titulo": o.get("titulo", ""), "tipo": o.get("tipo"), "estado": o.get("estado"),
+                "inicio": datetime.fromisoformat(o["inicio"]), "fin": datetime.fromisoformat(o["fin"]) if o.get("fin") else None,
+                "todo_el_dia": o.get("todo_el_dia")}
+
+    propias = {o["clave"] for o in propuestas}
+    if not propias:
+        return set()
+    cruces = choques([una(o) for o in [*propuestas, *confirmadas]])
+    return {k for c in cruces for k in (c["a"], c["b"]) if k in propias}
+
+
 # --- ICS: exportar -------------------------------------------------------------------------
 
 
@@ -204,9 +518,27 @@ def _utc(dt: datetime) -> str:
 
 
 def _rrule(r: dict, inicio_local: datetime, tz: tzinfo) -> str:
-    dias = r.get("dias") or [inicio_local.weekday()]
-    partes = ["FREQ=WEEKLY", f"INTERVAL={r.get('intervalo') or 1}", "BYDAY=" + ",".join(_DIAS_ICS[d] for d in dias), "WKST=MO"]
-    if r.get("hasta"):
+    f = r.get("frecuencia")
+    intervalo = f"INTERVAL={r.get('intervalo') or 1}"
+    if f == "diaria":
+        partes = ["FREQ=DAILY", intervalo]
+    elif f == "mensual":
+        if r.get("modo") == "posicion":
+            pos = r.get("posicion") or posicion_en_el_mes(inicio_local.date())
+            partes = ["FREQ=MONTHLY", intervalo, f"BYDAY={pos}{_DIAS_ICS[inicio_local.weekday()]}"]
+        elif inicio_local.day > 28:
+            # «el 31» cae el último día de los meses cortos (no se los salta, como haría BYMONTHDAY=31).
+            partes = ["FREQ=MONTHLY", intervalo, f"BYMONTHDAY={','.join(str(d) for d in range(28, inicio_local.day + 1))}", "BYSETPOS=-1"]
+        else:
+            partes = ["FREQ=MONTHLY", intervalo, f"BYMONTHDAY={inicio_local.day}"]
+    elif f == "anual":
+        partes = ["FREQ=YEARLY", intervalo]
+    else:
+        dias = r.get("dias") or [inicio_local.weekday()]
+        partes = ["FREQ=WEEKLY", intervalo, "BYDAY=" + ",".join(_DIAS_ICS[d] for d in dias), "WKST=MO"]
+    if r.get("veces"):
+        partes.append(f"COUNT={r['veces']}")
+    elif r.get("hasta"):
         partes.append("UNTIL=" + _utc(datetime.combine(date.fromisoformat(r["hasta"]), time(23, 59, 59), tz)))
     return ";".join(partes)
 
@@ -327,27 +659,37 @@ def _duracion(v: str) -> timedelta | None:
 
 
 def _rrule_a_recurrencia(valor: str, inicio_local: datetime, tz: tzinfo) -> tuple[dict | None, str]:
-    """RRULE → recurrencia simple. Devuelve (recurrencia, aviso)."""
+    """RRULE → recurrencia. Devuelve (recurrencia, aviso)."""
     p = dict(x.split("=", 1) for x in valor.split(";") if "=" in x)
     frecuencia = p.get("FREQ", "").upper()
-    intervalo = int(p.get("INTERVAL", "1") or 1)
-    if frecuencia == "DAILY" and intervalo == 1:
-        dias = list(range(7))
+    try:
+        intervalo = int(p.get("INTERVAL", "1") or 1)
+    except ValueError:
+        intervalo = 1
+    r: dict
+    if frecuencia == "DAILY":
+        r = {"frecuencia": "diaria", "intervalo": intervalo}
     elif frecuencia == "WEEKLY":
         dias = sorted({_DIAS_ICS.index(d[-2:]) for d in p.get("BYDAY", "").split(",") if d[-2:] in _DIAS_ICS}) or [inicio_local.weekday()]
+        r = {"frecuencia": "semanal", "intervalo": intervalo, "dias": dias}
+    elif frecuencia == "MONTHLY":
+        m = re.fullmatch(r"([+-]?\d)(MO|TU|WE|TH|FR|SA|SU)", p.get("BYDAY", "").strip())
+        if m and int(m.group(1)) in (1, 2, 3, 4, -1):
+            r = {"frecuencia": "mensual", "intervalo": intervalo, "modo": "posicion", "posicion": int(m.group(1))}
+        elif not p.get("BYDAY"):
+            r = {"frecuencia": "mensual", "intervalo": intervalo, "modo": "dia"}
+        else:
+            return None, f"Repetición «{valor}» no admitida: se importa solo la primera vez"
+    elif frecuencia == "YEARLY":
+        r = {"frecuencia": "anual", "intervalo": intervalo}
     else:
         return None, f"Repetición «{frecuencia or valor}» no admitida: se importa solo la primera vez"
-    hasta = None
     if p.get("UNTIL"):
         u, _ = _fecha_ics(p["UNTIL"], {}, tz)
-        hasta = u.astimezone(tz).date().isoformat()
+        r["hasta"] = u.astimezone(tz).date().isoformat()
     elif p.get("COUNT"):
-        veces = int(p["COUNT"])
-        # Aproximado por semanas completas (la última semana puede tener días de más si
-        # BYDAY lleva varios): basta para una agenda; se anota en la vista previa.
-        semanas = (-(-veces // len(dias)) - 1) * intervalo
-        hasta = (inicio_local.date() + timedelta(weeks=semanas, days=6)).isoformat()
-    return {"frecuencia": "semanal", "intervalo": intervalo, "dias": dias, "hasta": hasta}, ""
+        r["veces"] = int(p["COUNT"])
+    return limpiar_recurrencia(r), ""
 
 
 def importar_ics(texto: str, tz: tzinfo) -> tuple[list[dict], list[str]]:
@@ -435,3 +777,59 @@ def _cerrar_evento(a: dict, tz: tzinfo, avisos: list[str]) -> dict | None:
         "excepciones": excepciones,
         "estado": estado,
     }
+
+
+# --- El evento como actividad de otro módulo (2026-11-09; la Semana de representación y la rendición) -----------------
+#
+# Edison: «el nombre, la hora, el lugar y demás datos de una actividad se editan desde cualquiera de los tres módulos y el
+# cambio se ve en los demás, como fórmulas vinculadas en Excel». La Agenda es el lugar de verdad de lo que la actividad
+# comparte (título, día, horas, lugar y estado); la Semana guarda solo la referencia y lo suyo (sector, hallazgos,
+# pedidos…). Estas dos funciones son la forma común de leer y de escribir esos campos.
+
+CAMPOS_ACTIVIDAD = ("titulo", "fecha", "hora_inicio", "hora_fin", "lugar", "estado")
+
+
+def ficha_actividad(e, tz: tzinfo, participantes: list[str] | None = None) -> dict:
+    """El evento con los nombres de campo de una actividad de la Semana. Pura (`e` es un EventoAgenda o algo con sus
+    atributos). `dias`: cuántos días ocupa (un evento de todo el día que cubre la semana entera la MARCA, no es una
+    actividad); `serie`: se repite (una serie no se vuelve actividad sola)."""
+    ini = e.inicio.astimezone(tz)
+    fin = e.fin.astimezone(tz) if e.fin else None
+    if e.todo_el_dia:
+        dias = ((fin.date() - ini.date()).days + 1) if fin else 1
+        hora_inicio = hora_fin = ""
+    else:
+        dias = ((fin.date() - ini.date()).days + 1) if fin else 1
+        hora_inicio = ini.strftime("%H:%M")
+        hora_fin = fin.strftime("%H:%M") if fin and fin.date() == ini.date() else ""
+    return {"id": e.id, "titulo": e.titulo, "tipo": e.tipo, "tipo_nombre": TIPOS.get(e.tipo, e.tipo),
+            "estado": e.estado, "estado_nombre": ESTADOS.get(e.estado, e.estado), "fecha": ini.date().isoformat(),
+            "hora_inicio": hora_inicio, "hora_fin": hora_fin, "todo_el_dia": bool(e.todo_el_dia), "dias": max(1, dias),
+            "lugar": e.lugar or "", "serie": bool(e.recurrencia), "participantes": list(participantes or []),
+            "version": getattr(e, "version", 1)}
+
+
+_HORA = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def momentos_de_actividad(actual: dict, campos: dict, tz: tzinfo) -> tuple[datetime, datetime | None, bool]:
+    """(inicio, fin, todo_el_dia) del evento tras cambiar los campos de actividad que trae `campos` (fecha AAAA-MM-DD,
+    hora_inicio y hora_fin HH:MM; vacío = sin hora). `actual` es su `ficha_actividad`. Lo que no viaja queda como estaba.
+    Pura; ValueError con el motivo si algo no se lee o el fin queda antes del inicio."""
+    fecha = str(campos.get("fecha") if "fecha" in campos else actual["fecha"])[:10]
+    try:
+        dia = date.fromisoformat(fecha)
+    except ValueError as er:
+        raise ValueError("La fecha va como AAAA-MM-DD.") from er
+    hi = str((campos.get("hora_inicio") if "hora_inicio" in campos else actual["hora_inicio"]) or "")[:5]
+    hf = str((campos.get("hora_fin") if "hora_fin" in campos else actual["hora_fin"]) or "")[:5]
+    for h in (hi, hf):
+        if h and not _HORA.match(h):
+            raise ValueError("Las horas van como HH:MM.")
+    if not hi:
+        return datetime.combine(dia, time(0), tz), None, True
+    inicio = datetime.combine(dia, time.fromisoformat(hi), tz)
+    fin = datetime.combine(dia, time.fromisoformat(hf), tz) if hf else None
+    if fin is not None and fin < inicio:
+        raise ValueError("La hora de fin es anterior a la de inicio.")
+    return inicio, fin, False

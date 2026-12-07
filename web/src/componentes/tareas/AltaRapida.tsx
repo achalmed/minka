@@ -5,6 +5,9 @@
  * la interpretación vive en un solo lugar (backend/app/servicios/tareas_reglas.py).
  * Sin @cuenta, la tarea es de quien la escribe. Si ya hay una parecida, lo dice y deja abrirla
  * antes de crear otra (2026-10-18).
+ * 2026-11-24 (Edison: «subir esa barra para no ocupar mucho espacio»): va en la barra de la página; lo que entendió, lo
+ * parecido y el error flotan debajo del campo mientras se escribe, sin empujar lo demás. Lo creado sin conexión que espera
+ * salir, aparte (`AltasEnEspera`).
  */
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
@@ -14,15 +17,11 @@ import Box from '@mui/material/Box'
 import TextField from '@mui/material/TextField'
 import InputAdornment from '@mui/material/InputAdornment'
 import IconButton from '@mui/material/IconButton'
-import Chip from '@mui/material/Chip'
 import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
 import AddTaskIcon from '@mui/icons-material/AddTask'
-import EventOutlinedIcon from '@mui/icons-material/EventOutlined'
-import PersonOutlineIcon from '@mui/icons-material/PersonOutline'
-import FlagOutlinedIcon from '@mui/icons-material/FlagOutlined'
 import HelpOutlineIcon from '@mui/icons-material/HelpOutline'
-import { api, esSinServidor } from '@qillqa/tiqsi'
+import { api, esSinServidor, PALETA } from '@qillqa/tiqsi'
 import { guardarSinConexion, avisoBreve, SE_GUARDARA, hoyIso } from './apoyo'
 import EnEsperaLista, { useEnEspera } from './EnEspera'
 import { avisarCambio, mensajeError } from './datos'
@@ -53,9 +52,8 @@ export default function AltaRapida({ vinculos = [], listaId, alCrear, autoFocus 
   const turno = useRef(0)
   // En el celular el ejemplo completo no cabe en el campo: se muestra uno corto (el largo sigue en la ayuda).
   const celular = useMediaQuery(useTheme().breakpoints.down('sm'))
-  // Tareas creadas sin servidor (2026-10-18): esperan en la cola y se ven aquí hasta que salen.
-  const rapidasEnEspera = useEnEspera('/api/tareas/rapida', undefined, avisarCambio)
-  const altasEnEspera = useEnEspera('/api/tareas', undefined, avisarCambio)
+  // Lo que flota se cierra al salir del campo (o con Esc) y vuelve al entrar.
+  const [dentro, setDentro] = useState(false)
 
   useEffect(() => {
     if (!texto.trim()) {
@@ -100,18 +98,22 @@ export default function AltaRapida({ vinculos = [], listaId, alCrear, autoFocus 
 
   const hoy = isoDia(new Date())
   return (
-    <Box>
+    <Box
+      sx={{ position: 'relative' }}
+      onFocus={() => setDentro(true)}
+      onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDentro(false) }}
+    >
       <TextField
         fullWidth
         size="small"
         value={texto}
         autoFocus={autoFocus}
-        onChange={(e) => setTexto(e.target.value)}
+        onChange={(e) => { setTexto(e.target.value); setDentro(true); setError('') }}
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
             e.preventDefault()
             void crear()
-          }
+          } else if (e.key === 'Escape') setDentro(false)
         }}
         placeholder={celular ? 'Ej.: revisar PL mañana 15:00' : 'Nueva tarea: revisar PL mañana 15:00 @cuenta !alta #comision'}
         disabled={ocupado}
@@ -129,31 +131,43 @@ export default function AltaRapida({ vinculos = [], listaId, alCrear, autoFocus 
               </IconButton>
             </InputAdornment>
           ),
-          sx: { bgcolor: 'background.paper', borderRadius: 2 },
+          sx: { bgcolor: 'background.paper', borderRadius: 2, '& input': { textOverflow: 'ellipsis' } },
         }}
       />
-      {(vista || error) && (
-        <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 0.75, mt: 0.75, minHeight: 24 }}>
-          {vista && (
-            <>
-              <Typography variant="caption" color="text.secondary" sx={{ mr: 0.25 }}>
-                {vista.titulo ? `«${vista.titulo}»` : 'Falta qué hay que hacer'}
-              </Typography>
-              {vista.fecha && <Chip size="small" icon={<EventOutlinedIcon sx={{ fontSize: '15px !important' }} />} label={textoPlazo(vista.fecha, vista.hora, hoy)} sx={{ height: 22, fontSize: 12 }} />}
-              <Chip size="small" icon={<PersonOutlineIcon sx={{ fontSize: '15px !important' }} />} label={vista.responsable_nombre} sx={{ height: 22, fontSize: 12 }} />
-              {vista.prioridad && vista.prioridad !== 'normal' && (
-                <Chip size="small" icon={<FlagOutlinedIcon sx={{ fontSize: '15px !important', color: `${COLOR_PRIORIDAD[vista.prioridad]} !important` }} />} label={vista.prioridad} sx={{ height: 22, fontSize: 12 }} />
+      {((dentro && (vista || parecida)) || error) && (
+        <Box sx={{ position: 'absolute', zIndex: 5, top: 'calc(100% + 4px)', left: 0, right: 0, bgcolor: 'background.paper', border: '1px solid', borderColor: 'divider', borderRadius: 2, boxShadow: PALETA.sombra, px: 1.5, py: 1, display: 'grid', gap: 0.75 }}>
+          {(vista || error) && (
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 0.75, minHeight: 24 }}>
+              {vista && (
+                <>
+                  <Typography variant="caption" color="text.secondary" sx={{ mr: 0.25 }}>
+                    {vista.titulo ? `«${vista.titulo}»` : 'Falta qué hay que hacer'}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    {[vista.fecha ? textoPlazo(vista.fecha, vista.hora, hoy) : '', vista.responsable_nombre, ...vista.etiquetas.map((e) => `#${e}`)].filter(Boolean).join(' · ')}
+                    {vista.prioridad && vista.prioridad !== 'normal' && <Box component="span" sx={{ color: COLOR_PRIORIDAD[vista.prioridad], fontWeight: 600 }}> · prioridad {vista.prioridad}</Box>}
+                  </Typography>
+                  {vista.avisos.map((a) => <Typography key={a} variant="caption" sx={{ color: 'warning.dark' }}>{a}</Typography>)}
+                </>
               )}
-              {vista.etiquetas.map((e) => <Chip key={e} size="small" label={`#${e}`} variant="outlined" sx={{ height: 22, fontSize: 12 }} />)}
-              {vista.avisos.map((a) => <Typography key={a} variant="caption" sx={{ color: 'warning.dark' }}>{a}</Typography>)}
-            </>
+              {error && <Typography variant="caption" color="error">{error}</Typography>}
+            </Box>
           )}
-          {error && <Typography variant="caption" color="error">{error}</Typography>}
+          {parecida && <AvisoParecido p={parecida} alAbrir={(p) => { setTexto(''); navegar(`/tareas?abrir=${p.id}`) }} />}
         </Box>
       )}
-      {parecida && <Box sx={{ mt: 0.75 }}><AvisoParecido p={parecida} alAbrir={(p) => { setTexto(''); navegar(`/tareas?abrir=${p.id}`) }} /></Box>}
-      <EnEsperaLista lista={rapidasEnEspera} />
-      <EnEsperaLista lista={altasEnEspera} campo="titulo" />
     </Box>
+  )
+}
+
+/** Tareas creadas sin servidor (2026-10-18): esperan en la cola y se ven aquí hasta que salen. */
+export function AltasEnEspera() {
+  const rapidas = useEnEspera('/api/tareas/rapida', undefined, avisarCambio)
+  const altas = useEnEspera('/api/tareas', undefined, avisarCambio)
+  return (
+    <>
+      <EnEsperaLista lista={rapidas} />
+      <EnEsperaLista lista={altas} campo="titulo" />
+    </>
   )
 }

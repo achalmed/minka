@@ -16,26 +16,22 @@ import EventOutlinedIcon from '@mui/icons-material/EventOutlined'
 import LinkIcon from '@mui/icons-material/Link'
 import ChecklistIcon from '@mui/icons-material/Checklist'
 import { api, PALETA, avisar } from '@qillqa/tiqsi'
-import { iniciales } from './apoyo'
+import { iniciales, nombreDePila } from './apoyo'
 import { avisarCambio, mensajeError } from './datos'
 import { isoDia, textoPlazo } from './calendario'
 import { COLOR_ESTADO, COLOR_PRIORIDAD, NOMBRE_ESTADO, type Tarea } from './tipos'
 
-export default function FilaTarea({ t, alAbrir, soloLectura, conResponsable = true, compacta = false, titulo }: {
-  t: Tarea; alAbrir: () => void; soloLectura?: boolean; conResponsable?: boolean; compacta?: boolean
-  /** Qué mostrar en vez del título entero (las del trámite se leen cortas, 2026-10-19). */
-  titulo?: ReactNode
-}) {
+/** Hecha o por hacer, con el cambio optimista y su vuelta atrás si falla (lo usan esta fila y el Inicio, 2026-11-14). */
+export function useHecha(t: Tarea): [boolean, () => Promise<void>] {
   const [hecha, setHecha] = useState(t.estado === 'hecha')
   useEffect(() => setHecha(t.estado === 'hecha'), [t.estado])
-  const cerrada = t.estado === 'hecha' || t.estado === 'cancelada'
-  const color = COLOR_PRIORIDAD[t.prioridad]
-
   const alternar = async () => {
     const nuevo = hecha ? 'por_hacer' : 'hecha'
     setHecha(!hecha)
     try {
       await api(`/api/tareas/${t.id}`, { method: 'PATCH', body: JSON.stringify({ estado: nuevo }) })
+      // El anfitrión puede celebrarlo (la mascota de Qillqa, 2026-11-24).
+      if (nuevo === 'hecha') window.dispatchEvent(new Event('qillqa:logro'))
       avisarCambio()
     } catch (e) {
       setHecha(hecha)
@@ -43,31 +39,55 @@ export default function FilaTarea({ t, alAbrir, soloLectura, conResponsable = tr
       avisarCambio()
     }
   }
+  return [hecha, alternar]
+}
+
+/** El círculo para marcar hecha una tarea: 24 px a la vista; con el dedo, 44 px de toque (2026-11-14). */
+export function CirculoHecha({ t, hecha, alternar, soloLectura }: {
+  t: Tarea; hecha: boolean; alternar: () => Promise<void>; soloLectura?: boolean
+}) {
+  const color = COLOR_PRIORIDAD[t.prioridad]
+  return (
+    <Tooltip title={soloLectura ? NOMBRE_ESTADO[t.estado] : hecha ? 'Marcar como pendiente' : 'Marcar como hecha'}>
+      <span>
+        <IconButton
+          size="small"
+          onClick={() => void alternar()}
+          disabled={soloLectura || t.estado === 'cancelada'}
+          aria-label={hecha ? `Reabrir «${t.titulo}»` : `Marcar hecha «${t.titulo}»`}
+          sx={{
+            // 2026-10-19: el círculo sin relleno; solo el borde dice la prioridad.
+            mt: 0.1, width: 24, height: 24, border: '1.5px solid', borderColor: t.prioridad === 'normal' || t.prioridad === 'baja' ? PALETA.bordeFuerte : color,
+            bgcolor: hecha ? PALETA.exito : 'transparent', color: PALETA.sobrePrimario,
+            '&:hover': { bgcolor: hecha ? PALETA.exito : `${PALETA.exito}22`, '& svg': { opacity: 1 } },
+            // Redondo y de 24 px también con el dedo (el tema sube los botones de icono a 36 px con esquinas de 8): el toque
+            // crece a 44 px por fuera, sin agrandar el círculo.
+            p: 0, borderRadius: '50%', position: 'relative',
+            '@media (pointer: coarse)': { minWidth: 24, minHeight: 24, p: 0, borderRadius: '50%', '&::before': { content: '""', position: 'absolute', inset: -10 } },
+          }}
+        >
+          <CheckIcon sx={{ fontSize: 16, opacity: hecha ? 1 : 0, color: hecha ? PALETA.sobrePrimario : PALETA.exito }} />
+        </IconButton>
+      </span>
+    </Tooltip>
+  )
+}
+
+export default function FilaTarea({ t, alAbrir, soloLectura, conResponsable = true, compacta = false, titulo }: {
+  t: Tarea; alAbrir: () => void; soloLectura?: boolean; conResponsable?: boolean; compacta?: boolean
+  /** Qué mostrar en vez del título entero (las del trámite se leen cortas, 2026-10-19). */
+  titulo?: ReactNode
+}) {
+  const [hecha, alternar] = useHecha(t)
+  const cerrada = t.estado === 'hecha' || t.estado === 'cancelada'
 
   const hechos = t.checklist.filter((c) => c.hecha).length
   return (
     <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.25, px: 1, py: compacta ? 0.9 : 1, borderBottom: '1px solid', borderColor: compacta ? PALETA.borde : 'divider', borderRadius: 1, '&:hover': { bgcolor: 'action.hover' } }}>
-      <Tooltip title={soloLectura ? NOMBRE_ESTADO[t.estado] : hecha ? 'Marcar como pendiente' : 'Marcar como hecha'}>
-        <span>
-          <IconButton
-            size="small"
-            onClick={() => void alternar()}
-            disabled={soloLectura || t.estado === 'cancelada'}
-            aria-label={hecha ? `Reabrir «${t.titulo}»` : `Marcar hecha «${t.titulo}»`}
-            sx={{
-              // 2026-10-19: el círculo sin relleno; solo el borde dice la prioridad.
-              mt: 0.1, width: 24, height: 24, border: '1.5px solid', borderColor: t.prioridad === 'normal' || t.prioridad === 'baja' ? PALETA.bordeFuerte : color,
-              bgcolor: hecha ? PALETA.exito : 'transparent', color: PALETA.sobrePrimario,
-              '&:hover': { bgcolor: hecha ? PALETA.exito : `${PALETA.exito}22`, '& svg': { opacity: 1 } },
-            }}
-          >
-            <CheckIcon sx={{ fontSize: 16, opacity: hecha ? 1 : 0, color: hecha ? PALETA.sobrePrimario : PALETA.exito }} />
-          </IconButton>
-        </span>
-      </Tooltip>
-      <ButtonBase onClick={alAbrir} sx={{ flex: 1, minWidth: 0, display: 'block', textAlign: 'left', borderRadius: 1 }}>
+      <CirculoHecha t={t} hecha={hecha} alternar={alternar} soloLectura={soloLectura} />
+      <ButtonBase onClick={alAbrir} sx={{ flex: 1, minWidth: 0, minHeight: 24, display: 'block', textAlign: 'left', borderRadius: 1 }}>
         <Typography sx={{
-          fontSize: 14.5, lineHeight: 1.4, textDecoration: hecha || cerrada ? 'line-through' : 'none', color: hecha || cerrada ? 'text.secondary' : 'text.primary', overflowWrap: 'anywhere',
+          fontSize: 14, lineHeight: 1.4, textDecoration: hecha || cerrada ? 'line-through' : 'none', color: hecha || cerrada ? 'text.secondary' : 'text.primary', overflowWrap: 'anywhere',
           ...(compacta ? { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' } : {}),
         }}>
           {titulo ?? t.titulo}
@@ -103,11 +123,15 @@ export default function FilaTarea({ t, alAbrir, soloLectura, conResponsable = tr
               <Box component="span" sx={{ width: 7, height: 7, borderRadius: 0.5, bgcolor: t.lista_color || PALETA.apagado }} />{t.lista}
             </Box>
           )}
+          {/* El responsable, escrito (2026-11-13): en el celular el globo de las iniciales no se ve. */}
+          {conResponsable && (
+            <Box component="span" sx={{ color: 'text.disabled' }}>{t.responsable ? nombreDePila(t.responsable) : 'Sin responsable'}</Box>
+          )}
         </Box>
       </ButtonBase>
       {conResponsable && (
         <Tooltip title={t.responsable ? `Responsable: ${t.responsable}` : 'Sin responsable'}>
-          <Box sx={{ width: 26, height: 26, borderRadius: '50%', flexShrink: 0, display: 'grid', placeItems: 'center', fontSize: 11, fontWeight: 600, bgcolor: t.responsable ? PALETA.guindaSuave : 'transparent', color: t.responsable ? 'primary.main' : 'text.disabled', border: t.responsable ? 'none' : '1px dashed', borderColor: 'divider' }}>
+          <Box aria-label={t.responsable ? `Responsable: ${t.responsable}` : 'Sin responsable'} sx={{ width: 26, height: 26, borderRadius: '50%', flexShrink: 0, display: 'grid', placeItems: 'center', fontSize: 11, fontWeight: 600, bgcolor: t.responsable ? PALETA.guindaSuave : 'transparent', color: t.responsable ? 'primary.main' : 'text.disabled', border: t.responsable ? 'none' : '1px dashed', borderColor: 'divider' }}>
             {t.responsable ? iniciales(t.responsable) : '?'}
           </Box>
         </Tooltip>

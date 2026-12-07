@@ -11,7 +11,7 @@ import json
 import re
 from datetime import date, timedelta
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,19 +19,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tiqsi.modulo import opcional
 from tiqsi.puertos import Usuario, usuario_actual
 
-from minka.modelos import ListaTareas, Tarea, TareaComentario
+from minka.modelos import AjusteMinka, ListaTareas, Tarea
+from minka import acciones
 from minka import superproductivity as sp
 from minka import tareas as svc
-from minka import tareas_automaticas
 from minka import tareas_reglas as reglas
 from minka.db import obtener_sesion_minka
 
 router = APIRouter(prefix="/api/tareas", tags=["tareas"])
 
 
+# Lo que se HACE con una tarea (validar, crear, cambiar, comentar, listar) vive en `acciones.py`, que usan esta API y el
+# contrato «tareas.v1» (2026-11-10). Aquí quedan los nombres de siempre, que traducen sus rechazos a HTTP.
+
+
 def _puede_escribir(u: Usuario) -> None:
-    if u.rol == "invitado":
-        raise HTTPException(403, "La cuenta de invitado solo puede consultar.")
+    with acciones.como_http():
+        acciones.puede_escribir(u)
 
 
 class TareaEntrada(BaseModel):
@@ -113,61 +117,23 @@ class ListaEntrada(BaseModel):
 
 
 def _validar_clase(clase: str | None) -> None:
-    if clase and clase not in reglas.CLASES:
-        raise HTTPException(422, f"Clase de tarea desconocida: {clase}.")
+    with acciones.como_http():
+        acciones.validar_clase(clase)
 
 
 def _validar(estado: str | None, prioridad: str | None) -> None:
-    if estado is not None and estado not in reglas.ESTADOS:
-        raise HTTPException(422, f"Estado desconocido: {estado}.")
-    if prioridad is not None and prioridad not in reglas.PRIORIDADES:
-        raise HTTPException(422, f"Prioridad desconocida: {prioridad}.")
+    with acciones.como_http():
+        acciones.validar_tarea(estado, prioridad)
 
 
 def _plazo(fecha: str | None, hora: str | None):
-    try:
-        return reglas.plazo(fecha, hora, svc.zona())
-    except ValueError:
-        raise HTTPException(422, "Fecha u hora del plazo no válida (AAAA-MM-DD y HH:MM).")
-
-
-async def _responsable_valido(sesion: AsyncSession, uid: int | None) -> None:
-    if uid is None:
-        return
-    u = await svc.identidad.cuenta(uid)
-    if u is None or not u["activo"]:
-        raise HTTPException(422, "El responsable no es una cuenta activa.")
+    with acciones.como_http():
+        return acciones.plazo(fecha, hora)
 
 
 async def _tarea(sesion: AsyncSession, tid: int) -> Tarea:
-    t = await sesion.get(Tarea, tid)
-    if t is None:
-        raise HTTPException(404, "La tarea no existe.")
-    return t
-
-
-def _bitacora(sesion: AsyncSession, t: Tarea, u: Usuario, texto: str) -> None:
-    sesion.add(TareaComentario(tarea_id=t.id, usuario_id=u.id, texto=texto, sistema=True))
-
-
-def _cambiar_estado(sesion: AsyncSession, t: Tarea, nuevo: str, u: Usuario) -> None:
-    if nuevo == t.estado:
-        return
-    anterior = t.estado
-    t.estado = nuevo
-    if nuevo in reglas.CERRADOS:
-        t.cerrada_en = reglas.ahora_utc()
-        t.cerrada_por = u.id
-    else:
-        t.cerrada_en = None
-        t.cerrada_por = None
-    _bitacora(sesion, t, u, f"Estado: {reglas.ETIQUETA_ESTADO[anterior]} → {reglas.ETIQUETA_ESTADO[nuevo]}")
-    # Quien la encargó se entera de que se cerró (si no la cerró él).
-    if nuevo == "hecha" and t.creado_por and t.creado_por != u.id:
-        from minka import eventos as salida
-
-        salida.avisar(sesion, t.creado_por, f"Tarea hecha por {u.nombre_completo}: {t.titulo[:200]}", "tarea",
-                      evitar=u.id, destino=f"tarea:{t.id}")
+    with acciones.como_http():
+        return await acciones.tarea(sesion, tid)
 
 
 # --- consultas -----------------------------------------------------------------------------
@@ -183,6 +149,7 @@ async def listar(
     etiqueta: str | None = None,
     q: str | None = None,
     incluir_cerradas: bool = False,
+    creado_por: int | None = Query(None, description="Las que creó esa cuenta (2026-11-09: «Creadas por mí»)"),
     cerradas_dias: int | None = Query(None, ge=1, le=90, description="Las abiertas y las cerradas en los últimos N días («Mis tareas» → Hechas)"),
     limite: int = Query(500, le=2000),
     usuario: Usuario = Depends(usuario_actual),
@@ -190,66 +157,24 @@ async def listar(
 ) -> dict:
     """Tareas con filtros. Vistas: todas, mias, hoy (incluye lo vencido), vencidas, semana
     (hoy y los 7 días siguientes), sin_fecha, hechas."""
-    if vista not in reglas.VISTAS:
-        raise HTTPException(422, f"Vista desconocida: {vista}.")
-    # Lo que el sistema ya sabe que hay que hacer entra solo (recibidos, encargos).
-    await tareas_automaticas.sincronizar(sesion)
-    consulta = select(Tarea)
-    condiciones = []
-    if vista in ("mias", "hoy", "vencidas", "semana") and responsable_id is None:
-        condiciones.append(Tarea.responsable_id == usuario.id)
-    if responsable_id is not None:
-        condiciones.append(Tarea.responsable_id == (responsable_id or None))
-    # «vencidas» trae hasta este momento; una tarea con fecha sin hora vence al terminar su
-    # día, así que se afina al serializar (campo `vencida`).
-    _, hasta = reglas.rango_vista(vista, reglas.ahora_utc(), svc.zona())
-    if hasta is not None:
-        condiciones.append(Tarea.vence_en.is_not(None))
-        condiciones.append(Tarea.vence_en <= hasta)
-    if vista == "sin_fecha":
-        condiciones.append(Tarea.vence_en.is_(None))
-    if estado:
-        estados = [e for e in estado.split(",") if e in reglas.ESTADOS]
-        condiciones.append(Tarea.estado.in_(estados))
-    elif vista == "hechas":
-        condiciones.append(Tarea.estado.in_(reglas.CERRADOS))
-    elif cerradas_dias:
-        condiciones.append(or_(Tarea.estado.in_(reglas.ABIERTOS),
-                               and_(Tarea.estado == "hecha", Tarea.cerrada_en >= reglas.ahora_utc() - timedelta(days=cerradas_dias))))
-    elif not incluir_cerradas:
-        condiciones.append(Tarea.estado.in_(reglas.ABIERTOS))
-    if lista_id is not None:
-        condiciones.append(Tarea.lista_id == (lista_id or None))
-    if entidad:
-        ids = await svc.origenes_con(sesion, entidad.strip(), "tarea")
-        condiciones.append(or_(Tarea.id.in_(ids or [0]), Tarea.entregable == entidad.strip()))
-    if etiqueta:
-        condiciones.append(Tarea.etiquetas.contains([etiqueta.lower()]))
-    if q:
-        patron = f"%{q.strip().lower()}%"
-        condiciones.append(or_(func.lower(Tarea.titulo).like(patron), func.lower(Tarea.descripcion).like(patron)))
-    if condiciones:
-        consulta = consulta.where(and_(*condiciones))
-    orden = Tarea.cerrada_en.desc() if vista == "hechas" else Tarea.vence_en.asc().nulls_last()
-    filas = (await sesion.execute(consulta.order_by(orden, Tarea.orden, Tarea.id).limit(limite))).scalars().all()
-    datos = await svc.serializar_tareas(sesion, list(filas))
-    if vista == "vencidas":
-        datos = [t for t in datos if t["vencida"]]
-    if vista != "hechas":
-        datos.sort(key=reglas.orden_lista)
-    return {"tareas": datos}
+    with acciones.como_http():
+        return {"tareas": await acciones.listar_tareas(
+            sesion, vista=vista, propias_de=usuario.id, responsable_id=responsable_id, estado=estado, lista_id=lista_id,
+            entidad=entidad, etiqueta=etiqueta, q=q, incluir_cerradas=incluir_cerradas, creado_por=creado_por,
+            cerradas_dias=cerradas_dias, limite=limite)}
 
 
 @router.get("/resumen")
 async def resumen(usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
     """Lo de la persona para el Inicio: lo vencido, lo de hoy y cuántas tiene abiertas."""
     tz = svc.zona()
-    _, fin_hoy = reglas.rango_vista("hoy", reglas.ahora_utc(), tz)
+    ahora = reglas.ahora_utc()
+    _, fin_hoy = reglas.rango_vista("hoy", ahora, tz)
     filas = (await sesion.execute(
         select(Tarea).where(Tarea.responsable_id == usuario.id, Tarea.estado.in_(reglas.ABIERTOS),
                             Tarea.vence_en.is_not(None), Tarea.vence_en <= fin_hoy).order_by(Tarea.vence_en).limit(60)
     )).scalars().all()
-    datos = await svc.serializar_tareas(sesion, list(filas))
+    datos = await svc.serializar_tareas(sesion, [t for t in filas if not reglas.ya_paso(t, ahora, tz)])
     abiertas = (await sesion.execute(
         select(func.count()).select_from(Tarea).where(Tarea.responsable_id == usuario.id, Tarea.estado.in_(reglas.ABIERTOS))
     )).scalar_one()
@@ -274,50 +199,78 @@ async def opciones(usuario: Usuario = Depends(usuario_actual), sesion: AsyncSess
         "listas": [{"id": lst.id, "nombre": lst.nombre, "color": lst.color, "archivada": lst.archivada,
                     "descripcion": lst.descripcion} for lst in listas],
         "etiquetas": sorted(etiquetas)[:200],
+        # Lo genérico que se ofrece al despacho (2026-11-09): listas que se crean al elegirlas y etiquetas por grupo.
+        "listas_sugeridas": [x for x in reglas.LISTAS_SUGERIDAS
+                             if reglas.normalizar(x["nombre"]) not in {reglas.normalizar(lst.nombre) for lst in listas}],
+        "etiquetas_sugeridas": reglas.ETIQUETAS_SUGERIDAS,
         "yo": usuario.id,
         "puede_escribir": usuario.rol != "invitado",
     }
 
 
+def _clave_preferencias(u: Usuario) -> str:
+    return f"tareas_vista:{u.id}"
+
+
+@router.get("/preferencias")
+async def ver_preferencias(usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """Lo que la persona eligió ver (2026-11-09): a mano, automáticas o todas; internas o externas. La sigue a cualquier
+    pantalla y aparato."""
+    fila = await sesion.get(AjusteMinka, _clave_preferencias(usuario))
+    return reglas.limpiar_preferencias(fila.valor if fila else None)
+
+
+@router.put("/preferencias")
+async def poner_preferencias(datos: dict, usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    fila = await sesion.get(AjusteMinka, _clave_preferencias(usuario))
+    valor = reglas.limpiar_preferencias({**(fila.valor if fila else {}), **datos})
+    if fila is None:
+        sesion.add(AjusteMinka(clave=_clave_preferencias(usuario), valor=valor))
+    else:
+        fila.valor = valor
+    await sesion.commit()
+    return valor
+
+
+@router.get("/mias.json")
+async def mias_externo(
+    x_minka_token: str = Header("", max_length=80),
+    cerradas_dias: int = Query(reglas.CERRADAS_DIAS_EXTERNO, ge=1, le=90),
+    sesion: AsyncSession = Depends(obtener_sesion_minka),
+) -> dict:
+    """Las tareas de una persona para un programa de fuera (2026-10-26; la suite del autor que las lleva a Super
+    Productivity): sin la sesión, con la misma dirección secreta del calendario en la cabecera `X-Minka-Token` (no en
+    la URL, que queda en los registros). Las abiertas y las cerradas en los últimos `cerradas_dias` días, para que el
+    programa las cierre allá. Solo lectura: no da acceso a nada más."""
+    hallada = await svc.cuenta_por_token(sesion, x_minka_token.strip())
+    if hallada is None:
+        raise HTTPException(401, "Token desconocido o revocado (es el de «Ver en otro calendario», en la Agenda).")
+    uid = hallada[1]["id"]
+    tope = 2000
+    desde = reglas.ahora_utc() - timedelta(days=cerradas_dias)
+    filas = (await sesion.execute(
+        select(Tarea).where(Tarea.responsable_id == uid,
+                            or_(Tarea.estado.in_(reglas.ABIERTOS), and_(Tarea.estado.in_(reglas.CERRADOS), Tarea.cerrada_en >= desde)))
+        .order_by(Tarea.id).limit(tope)
+    )).scalars().all()
+    tz = svc.zona()
+    datos = [reglas.tarea_externa(t, tz) for t in filas]
+    await sesion.commit()
+    return {"version": 1, "zona": getattr(tz, "key", "UTC"), "generado": reglas.ahora_utc().astimezone(tz).isoformat(),
+            "cerradas_dias": cerradas_dias, "completo": len(datos) < tope, "tareas": datos}
+
+
 @router.get("/{tid}")
 async def ver(tid: int, usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
-    t = await _tarea(sesion, tid)
-    datos = (await svc.serializar_tareas(sesion, [t]))[0]
-    comentarios = (await sesion.execute(
-        select(TareaComentario).where(TareaComentario.tarea_id == tid).order_by(TareaComentario.creado_en, TareaComentario.id)
-    )).scalars().all()
-    nombres = await svc.nombres_usuarios(sesion, {c.usuario_id for c in comentarios if c.usuario_id})
-    datos["comentarios"] = [
-        {"id": c.id, "texto": c.texto, "sistema": c.sistema, "usuario_id": c.usuario_id,
-         "usuario": nombres.get(c.usuario_id or 0, ""), "creado_en": c.creado_en.isoformat() if c.creado_en else None}
-        for c in comentarios
-    ]
-    return datos
+    return await acciones.detalle_tarea(sesion, await _tarea(sesion, tid))
 
 
 # --- escritura -----------------------------------------------------------------------------
 
 
 async def _crear(sesion: AsyncSession, datos: TareaEntrada, u: Usuario, origen: str = "qillqa", externo_id: str = "") -> Tarea:
-    _validar(datos.estado, datos.prioridad)
-    _validar_clase(datos.clase)
-    await _responsable_valido(sesion, datos.responsable_id)
-    vence, con_hora = _plazo(datos.vence_fecha, datos.vence_hora)
-    maximo = (await sesion.execute(select(func.coalesce(func.max(Tarea.orden), 0)).where(Tarea.estado == datos.estado))).scalar_one()
-    t = Tarea(
-        titulo=datos.titulo.strip(), descripcion=datos.descripcion, estado=datos.estado, prioridad=datos.prioridad,
-        importante=datos.importante, responsable_id=datos.responsable_id, vence_en=vence, con_hora=con_hora, lista_id=datos.lista_id or None,
-        orden=maximo + 1, etiquetas=reglas.limpiar_etiquetas(datos.etiquetas), checklist=reglas.limpiar_checklist(datos.checklist),
-        plantilla=datos.plantilla[:40], clase=datos.clase or "", origen=origen, externo_id=externo_id, creado_por=u.id,
-    )
-    if datos.estado in reglas.CERRADOS:
-        t.cerrada_en, t.cerrada_por = reglas.ahora_utc(), u.id
-    sesion.add(t)
-    await sesion.flush()
-    await svc.poner_vinculos(sesion, f"tarea:{t.id}", datos.vinculos, u.id)
-    svc.avisar_asignacion(sesion, t, u)
-    await svc.emitir_asignacion(sesion, t, u)
-    return t
+    with acciones.como_http():
+        return await acciones.crear_tarea(sesion, datos, u, origen, externo_id)
 
 
 @router.post("")
@@ -483,74 +436,16 @@ async def pegar(datos: PegarTareas, usuario: Usuario = Depends(usuario_actual), 
 @router.patch("/{tid}")
 async def cambiar(tid: int, datos: TareaCambio, usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
     """Cambio parcial: solo viaja lo que cambia. Mover en el tablero = `estado` + `orden`."""
-    _puede_escribir(usuario)
-    t = await _tarea(sesion, tid)
-    if datos.version is not None and datos.version != t.version:
-        raise HTTPException(409, {"codigo": "tarea_modificada", "mensaje": "Otra persona cambió esta tarea: se recargó la versión vigente."})
-    _validar(datos.estado, datos.prioridad)
-    if datos.titulo is not None:
-        t.titulo = datos.titulo.strip()
-    if datos.descripcion is not None:
-        t.descripcion = datos.descripcion
-    if datos.prioridad is not None and datos.prioridad != t.prioridad:
-        t.prioridad = datos.prioridad
-    if datos.importante is not None:
-        t.importante = datos.importante
-    if datos.quitar_responsable:
-        if t.responsable_id:
-            _bitacora(sesion, t, usuario, "Quedó sin responsable")
-        t.responsable_id = None
-    elif datos.responsable_id is not None and datos.responsable_id != t.responsable_id:
-        await _responsable_valido(sesion, datos.responsable_id)
-        t.responsable_id = datos.responsable_id
-        nombre = (await svc.nombres_usuarios(sesion, {datos.responsable_id})).get(datos.responsable_id, "")
-        _bitacora(sesion, t, usuario, f"Responsable: {nombre}")
-        svc.avisar_asignacion(sesion, t, usuario)
-        await svc.emitir_asignacion(sesion, t, usuario)
-    if datos.quitar_plazo:
-        t.vence_en, t.con_hora = None, False
-    elif datos.vence_fecha is not None:
-        t.vence_en, t.con_hora = _plazo(datos.vence_fecha, datos.vence_hora)
-    if datos.quitar_lista:
-        t.lista_id = None
-    elif datos.lista_id is not None:
-        t.lista_id = datos.lista_id
-    if datos.etiquetas is not None:
-        t.etiquetas = reglas.limpiar_etiquetas(datos.etiquetas)
-    if datos.checklist is not None:
-        t.checklist = reglas.limpiar_checklist(datos.checklist)
-    if datos.entregable is not None:
-        entregable = datos.entregable.strip()[:300]
-        if entregable and not (reglas.vinculo_valido(entregable) or entregable.startswith(("http://", "https://"))):
-            raise HTTPException(422, "El entregable es un documento del sistema (doc:12) o un enlace http(s).")
-        t.entregable = entregable
-    if datos.clase is not None:
-        _validar_clase(datos.clase)
-        t.clase = datos.clase
-    if datos.estado is not None:
-        _cambiar_estado(sesion, t, datos.estado, usuario)
-    if datos.orden is not None:
-        t.orden = datos.orden
-    if datos.vinculos is not None:
-        await svc.poner_vinculos(sesion, f"tarea:{t.id}", datos.vinculos, usuario.id)
-    t.version += 1
-    await sesion.commit()
-    await svc.propagar(f"tarea:{t.id}")  # los mensajes del chat sobre la tarea, al día (2026-10-18)
-    await sesion.refresh(t)
-    return (await svc.serializar_tareas(sesion, [t]))[0]
+    with acciones.como_http():
+        acciones.puede_escribir(usuario)
+        t = await acciones.tarea(sesion, tid)
+        return await acciones.cambiar_tarea(sesion, t, datos, usuario)
 
 
 @router.post("/{tid}/comentarios")
 async def comentar(tid: int, datos: ComentarioEntrada, usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
     _puede_escribir(usuario)
-    t = await _tarea(sesion, tid)
-    sesion.add(TareaComentario(tarea_id=t.id, usuario_id=usuario.id, texto=datos.texto.strip()))
-    from minka import eventos as salida
-
-    for destinatario in {t.responsable_id, t.creado_por}:
-        salida.avisar(sesion, destinatario, f"{usuario.nombre_completo} comentó «{t.titulo[:120]}»: {datos.texto[:200]}",
-                     "tarea", evitar=usuario.id, destino=f"tarea:{t.id}")
-    await sesion.commit()
+    await acciones.comentar_tarea(sesion, await _tarea(sesion, tid), datos.texto, usuario)
     return {"ok": True}
 
 

@@ -4,6 +4,11 @@
  * y entregable al cerrar) y, si ya existe, su conversación con la bitácora de cambios.
  * En el celular ocupa la pantalla entera. Al crear, avisa si ya hay una parecida y deja abrirla
  * (2026-10-18); la clase (interna o externa) la decide el sistema salvo que se elija.
+ * 2026-11-09 (Edison): prioridad e «Importante» se vuelven un solo selector de los cuatro cuadrantes de la matriz, que
+ * dice dónde cae la tarea con su plazo; «Lista», «Etiquetas» y «Lista de verificación» se explican en una línea tenue y
+ * ofrecen lo útil para el despacho. La cuadrícula es `minmax(0, 1fr)`: un vínculo largo ya no la ensancha.
+ * 2026-11-13 (Edison, en el celular: «no muestra todo el contenido»): «Qué hay que hacer» y cada paso crecen hacia abajo
+ * con el texto (hasta seis renglones) sin guardar saltos; Intro no inserta uno, y en el paso nuevo lo agrega.
  */
 import { useCallback, useEffect, useState } from 'react'
 import Dialog from '@mui/material/Dialog'
@@ -15,14 +20,14 @@ import MenuItem from '@mui/material/MenuItem'
 import Button from '@mui/material/Button'
 import Box from '@mui/material/Box'
 import Checkbox from '@mui/material/Checkbox'
-import FormControlLabel from '@mui/material/FormControlLabel'
-import Switch from '@mui/material/Switch'
 import IconButton from '@mui/material/IconButton'
 import Typography from '@mui/material/Typography'
 import Autocomplete from '@mui/material/Autocomplete'
 import Chip from '@mui/material/Chip'
 import Alert from '@mui/material/Alert'
 import Divider from '@mui/material/Divider'
+import ButtonBase from '@mui/material/ButtonBase'
+import ListSubheader from '@mui/material/ListSubheader'
 import LinearProgress from '@mui/material/LinearProgress'
 import useMediaQuery from '@mui/material/useMediaQuery'
 import { useTheme } from '@mui/material/styles'
@@ -30,13 +35,14 @@ import CloseIcon from '@mui/icons-material/Close'
 import AddIcon from '@mui/icons-material/Add'
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import SendIcon from '@mui/icons-material/Send'
-import { api, esSinServidor, confirmar } from '@qillqa/tiqsi'
-import { guardarSinConexion, avisoBreve, SE_GUARDARA } from './apoyo'
+import { api, esSinServidor, confirmar, PALETA } from '@qillqa/tiqsi'
+import { guardarSinConexion, avisoBreve, SE_GUARDARA, sinIntro, sinSaltos, UNA_LINEA_QUE_CRECE } from './apoyo'
 import EnEsperaLista, { useEnEspera } from './EnEspera'
 import { avisarCambio, mensajeError, olvidarOpciones, tareaVista, useOpcionesTareas } from './datos'
 import SelectorVinculos from './SelectorVinculos'
 import AvisoParecido, { useParecido } from './AvisoParecido'
-import { ESTADOS_TAREA, PRIORIDADES, type EstadoTarea, type Prioridad, type PuntoLista, type Tarea, type Vinculo } from './tipos'
+import { cuadranteElegido, valoresDeCuadrante } from './organizar'
+import { CUADRANTES, ESTADOS_TAREA, cuadranteDe, type Cuadrante, type EstadoTarea, type Prioridad, type PuntoLista, type Tarea, type Vinculo } from './tipos'
 
 interface Borrador {
   titulo: string
@@ -65,6 +71,50 @@ const deTarea = (t: Tarea): Borrador => ({
   vence_fecha: t.vence_fecha ?? '', vence_hora: t.vence_hora ?? '', lista_id: t.lista_id, etiquetas: t.etiquetas,
   checklist: t.checklist, vinculos: t.vinculos, entregable: t.entregable, clase: t.clase_elegida ?? '',
 })
+
+/** Plazo del borrador como lo lee la matriz (una fecha sin hora vence al terminar el día). */
+const venceDe = (b: Borrador): string | null => (b.vence_fecha ? `${b.vence_fecha}T${b.vence_hora || '23:59'}:00` : null)
+
+/** Los cuatro cuadrantes en 2 × 2, como la matriz: se elige uno y debajo se dice dónde queda con su plazo. */
+function SelectorCuadrante({ b, alElegir, deshabilitado }: { b: Borrador; alElegir: (c: Cuadrante) => void; deshabilitado: boolean }) {
+  const elegido = cuadranteElegido(b)
+  const queda = cuadranteDe({ prioridad: b.prioridad, importante: b.importante, vence_en: venceDe(b) })
+  const nombre = (c: Cuadrante) => CUADRANTES.find((x) => x.clave === c)!.titulo
+  return (
+    <Box role="radiogroup" aria-label="Cuadrante de la matriz">
+      <Typography sx={{ fontSize: 12, color: 'text.secondary', mb: 0.5 }}>¿Es urgente? ¿Es importante?</Typography>
+      <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 0.75 }}>
+        {CUADRANTES.map((c) => {
+          const si = elegido === c.clave
+          return (
+            <ButtonBase
+              key={c.clave}
+              role="radio"
+              aria-checked={si}
+              disabled={deshabilitado}
+              onClick={() => alElegir(c.clave)}
+              focusRipple
+              sx={{
+                display: 'block', textAlign: 'left', px: 1.25, py: 0.9, borderRadius: 2, border: '1px solid',
+                borderColor: si ? 'text.primary' : 'divider', bgcolor: si ? 'background.paper' : PALETA.superficieTenue,
+                boxShadow: si ? '0 1px 2px rgba(0,0,0,.08)' : 'none',
+              }}
+            >
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                <Box component="span" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: c.color, flexShrink: 0 }} />
+                <Typography component="span" sx={{ fontSize: 14, fontWeight: si ? 600 : 400 }}>{c.titulo}</Typography>
+              </Box>
+              <Typography component="span" sx={{ display: 'block', fontSize: 12, color: 'text.secondary', mt: 0.25 }}>{c.ayuda}</Typography>
+            </ButtonBase>
+          )
+        })}
+      </Box>
+      <Typography sx={{ fontSize: 12, color: queda !== elegido ? 'warning.main' : 'text.secondary', mt: 0.5 }}>
+        {queda !== elegido ? `Vence en 2 días o menos: la matriz la pone en «${nombre(queda)}».` : 'Lo urgente también lo decide el plazo: a 2 días o menos.'}
+      </Typography>
+    </Box>
+  )
+}
 
 const hace = (iso: string | null) => {
   if (!iso) return ''
@@ -135,6 +185,25 @@ export default function DialogoTarea({
   }, [op])
 
   const poner = <K extends keyof Borrador>(k: K, v: Borrador[K]) => setB((x) => ({ ...x, [k]: v }))
+
+  // Una lista sugerida se crea cuando alguien la elige (2026-11-09).
+  const elegirLista = async (valor: string) => {
+    if (!valor.startsWith('sugerida:')) return poner('lista_id', valor === '' ? null : Number(valor))
+    const s = op?.listas_sugeridas?.find((x) => x.nombre === valor.slice(9))
+    if (!s) return
+    try {
+      const l = await api<{ id: number }>('/api/tareas/listas', { method: 'POST', body: JSON.stringify(s) })
+      olvidarOpciones()
+      avisarCambio()
+      poner('lista_id', l.id)
+    } catch (e) {
+      setError(mensajeError(e))
+    }
+  }
+  const sugeridas = op?.etiquetas_sugeridas ?? []
+  const enUso = (op?.etiquetas ?? []).filter((e) => !sugeridas.some((g) => g.etiquetas.includes(e)))
+  const opcionesEtiquetas = [...sugeridas.flatMap((g) => g.etiquetas), ...enUso]
+  const grupoEtiqueta = (e: string) => sugeridas.find((g) => g.etiquetas.includes(e))?.grupo ?? 'En uso'
 
   const guardar = async () => {
     if (!b.titulo.trim()) return setError('Escriba qué hay que hacer.')
@@ -239,72 +308,87 @@ export default function DialogoTarea({
         <IconButton onClick={cerrar} aria-label="Cerrar"><CloseIcon /></IconButton>
       </DialogTitle>
       {ocupado && <LinearProgress />}
-      <DialogContent dividers sx={{ display: 'grid', gap: 2 }}>
+      <DialogContent dividers sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 2 }}>
         {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
         <AvisoParecido p={parecida} alAbrir={(p) => setOtroId(p.id)} />
         <TextField
           label="Qué hay que hacer"
+          {...UNA_LINEA_QUE_CRECE}
           value={b.titulo}
-          onChange={(e) => poner('titulo', e.target.value)}
+          onChange={(e) => poner('titulo', sinSaltos(e.target.value))}
+          onKeyDown={sinIntro}
           autoFocus={!idActual}
           required
           disabled={soloLectura}
           placeholder="Revisar el proyecto de ley, responder el oficio, agendar la reunión…"
           inputProps={{ maxLength: 1000 }}
         />
-        <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr 1fr', sm: 'repeat(4, minmax(0, 1fr))' } }}>
-          <TextField select label="Responsable" value={b.responsable_id ?? ''} onChange={(e) => poner('responsable_id', e.target.value === '' ? null : Number(e.target.value))} disabled={soloLectura} sx={{ gridColumn: { xs: '1 / -1', sm: 'auto' } }}>
+        {/* Cuatro columnas desde md, como en la actividad: entre 600 y 900 px la fecha y la hora se cortaban (2026-11-14). */}
+        <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', md: 'repeat(4, minmax(0, 1fr))' } }}>
+          <TextField select label="Responsable" value={b.responsable_id ?? ''} onChange={(e) => poner('responsable_id', e.target.value === '' ? null : Number(e.target.value))} disabled={soloLectura} sx={{ gridColumn: { xs: '1 / -1', md: 'auto' } }}>
             <MenuItem value=""><em>Sin responsable</em></MenuItem>
             {op?.usuarios.map((u) => <MenuItem key={u.id} value={u.id}>{u.nombre}</MenuItem>)}
           </TextField>
           <TextField type="date" label="Plazo" value={b.vence_fecha} onChange={(e) => poner('vence_fecha', e.target.value)} InputLabelProps={{ shrink: true }} disabled={soloLectura} />
           <TextField type="time" label="Hora" value={b.vence_hora} onChange={(e) => poner('vence_hora', e.target.value)} InputLabelProps={{ shrink: true }} disabled={soloLectura || !b.vence_fecha} helperText={b.vence_fecha && !b.vence_hora ? 'Sin hora: todo el día' : ' '} />
-          <TextField select label="Prioridad" value={b.prioridad} onChange={(e) => poner('prioridad', e.target.value as Prioridad)} disabled={soloLectura}>
-            {PRIORIDADES.map((p) => (
-              <MenuItem key={p.clave} value={p.clave}>
-                <Box component="span" sx={{ width: 9, height: 9, borderRadius: '50%', bgcolor: p.color, display: 'inline-block', mr: 1 }} />{p.nombre}
-              </MenuItem>
-            ))}
-          </TextField>
-          <FormControlLabel
-            sx={{ gridColumn: { xs: '1 / -1', sm: 'span 3' }, mt: { xs: -1, sm: 0 } }}
-            control={<Switch checked={b.importante} onChange={(e) => poner('importante', e.target.checked)} disabled={soloLectura} />}
-            label={<Typography variant="body2">Importante <Typography component="span" variant="caption" color="text.secondary">— la matriz la ordena sola con su plazo</Typography></Typography>}
-          />
-          <TextField select size="small" label="Clase" value={b.clase} onChange={(e) => poner('clase', e.target.value as Borrador['clase'])} disabled={soloLectura} sx={{ gridColumn: { xs: '1 / -1', sm: 'auto' } }}>
-            <MenuItem value="">Automática{tarea?.clase && !b.clase ? ` (${tarea.clase})` : ''}</MenuItem>
-            <MenuItem value="interna">Interna (trámite)</MenuItem>
-            <MenuItem value="externa">Externa (reunión, agenda)</MenuItem>
-          </TextField>
-          <TextField select label="Estado" value={b.estado} onChange={(e) => poner('estado', e.target.value as EstadoTarea)} disabled={soloLectura}>
+          <TextField select label="Estado" value={b.estado} onChange={(e) => poner('estado', e.target.value as EstadoTarea)} disabled={soloLectura} sx={{ gridColumn: { xs: '1 / -1', md: 'auto' } }}>
             {ESTADOS_TAREA.map((s) => (
               <MenuItem key={s.clave} value={s.clave}>
                 <Box component="span" sx={{ width: 9, height: 9, borderRadius: '50%', bgcolor: s.color, display: 'inline-block', mr: 1 }} />{s.nombre}
               </MenuItem>
             ))}
           </TextField>
-          <TextField select label="Lista" value={b.lista_id ?? ''} onChange={(e) => poner('lista_id', e.target.value === '' ? null : Number(e.target.value))} disabled={soloLectura}>
-            <MenuItem value=""><em>Sin lista</em></MenuItem>
-            {op?.listas.filter((l) => !l.archivada || l.id === b.lista_id).map((l) => <MenuItem key={l.id} value={l.id}>{l.nombre}</MenuItem>)}
-          </TextField>
+          <Box sx={{ gridColumn: { xs: '1 / -1', sm: 'span 2' }, minWidth: 0 }}>
+            <SelectorCuadrante b={b} deshabilitado={soloLectura} alElegir={(c) => setB((x) => ({ ...x, ...valoresDeCuadrante(c) }))} />
+          </Box>
+          <Box sx={{ gridColumn: { xs: '1 / -1', sm: 'span 2' }, minWidth: 0, display: 'grid', gap: 2, alignContent: 'start' }}>
+            <TextField
+              select
+              label="Lista"
+              value={b.lista_id ?? ''}
+              onChange={(e) => void elegirLista(String(e.target.value))}
+              disabled={soloLectura}
+              helperText="Junta las tareas de un frente (una comisión, una campaña); arriba se filtra por ella."
+            >
+              <MenuItem value=""><em>Sin lista</em></MenuItem>
+              {op?.listas.filter((l) => !l.archivada || l.id === b.lista_id).map((l) => <MenuItem key={l.id} value={l.id}>{l.nombre}</MenuItem>)}
+              {(op?.listas_sugeridas?.length ?? 0) > 0 && <ListSubheader sx={{ lineHeight: '32px', fontSize: 12 }}>Sugeridas (se crean al elegirlas)</ListSubheader>}
+              {op?.listas_sugeridas?.map((s) => (
+                <MenuItem key={s.nombre} value={`sugerida:${s.nombre}`} sx={{ display: 'block' }}>
+                  {s.nombre}
+                  <Typography component="span" sx={{ display: 'block', fontSize: 12, color: 'text.secondary', whiteSpace: 'normal' }}>{s.descripcion}</Typography>
+                </MenuItem>
+              ))}
+            </TextField>
+            <TextField select size="small" label="Clase" value={b.clase} onChange={(e) => poner('clase', e.target.value as Borrador['clase'])} disabled={soloLectura}>
+              <MenuItem value="">Automática{tarea?.clase && !b.clase ? ` (${tarea.clase})` : ''}</MenuItem>
+              <MenuItem value="interna">Interna (trámite)</MenuItem>
+              <MenuItem value="externa">Externa (reunión, agenda)</MenuItem>
+            </TextField>
+          </Box>
           <Autocomplete
             multiple
             freeSolo
-            options={op?.etiquetas ?? []}
+            openOnFocus
+            options={opcionesEtiquetas}
+            groupBy={grupoEtiqueta}
             value={b.etiquetas}
             onChange={(_, v) => poner('etiquetas', v.map((x) => String(x).trim().toLowerCase().replace(/\s+/g, '-')).filter(Boolean))}
             disabled={soloLectura}
-            sx={{ gridColumn: { xs: '1 / -1', sm: 'span 2' } }}
+            sx={{ gridColumn: '1 / -1', minWidth: 0 }}
             renderTags={(v, props) => v.map((x, i) => { const { key, ...r } = props({ index: i }); return <Chip key={key} {...r} size="small" label={`#${x}`} /> })}
-            renderInput={(params) => <TextField {...params} label="Etiquetas" placeholder="comisión, prensa…" />}
+            renderInput={(params) => <TextField {...params} label="Etiquetas" placeholder="llamar, visitar, salud, obras…" helperText="Qué hay que hacer o de qué trata; la urgencia y el estado ya los dicen la matriz y el tablero." />}
           />
         </Box>
         <TextField label="Detalle" value={b.descripcion} onChange={(e) => poner('descripcion', e.target.value)} multiline minRows={2} maxRows={10} disabled={soloLectura} placeholder="Qué se espera, a quién preguntar, de dónde sacar los datos…" />
         <SelectorVinculos valor={b.vinculos} alCambiar={(v) => poner('vinculos', v)} deshabilitado={soloLectura} />
 
         <Box>
-          <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
-            Lista de verificación {b.checklist.length > 0 && <Typography component="span" variant="caption" color="text.secondary">· {hechos} de {b.checklist.length}</Typography>}
+          <Typography variant="subtitle2">
+            Lista de verificación {b.checklist.length > 0 && <Typography component="span" variant="caption" color="text.secondary">· {hechos} de {b.checklist.length} hechos</Typography>}
+          </Typography>
+          <Typography sx={{ fontSize: 12, color: 'text.secondary', mb: 0.75 }}>
+            Divida la tarea en pasos y márquelos uno a uno; la ficha del tablero y de la matriz muestra el avance.
           </Typography>
           {b.checklist.length > 0 && <LinearProgress variant="determinate" value={(hechos / b.checklist.length) * 100} sx={{ mb: 1, height: 4, borderRadius: 2 }} />}
           {b.checklist.map((c, i) => (
@@ -313,9 +397,11 @@ export default function DialogoTarea({
               <TextField
                 variant="standard"
                 fullWidth
+                {...UNA_LINEA_QUE_CRECE}
                 value={c.texto}
                 disabled={soloLectura}
-                onChange={(e) => poner('checklist', b.checklist.map((x, j) => (j === i ? { ...x, texto: e.target.value } : x)))}
+                onChange={(e) => poner('checklist', b.checklist.map((x, j) => (j === i ? { ...x, texto: sinSaltos(e.target.value) } : x)))}
+                onKeyDown={sinIntro}
                 InputProps={{ disableUnderline: true, sx: { textDecoration: c.hecha ? 'line-through' : 'none', color: c.hecha ? 'text.secondary' : 'text.primary', fontSize: 14 } }}
               />
               {!soloLectura && (
@@ -330,11 +416,13 @@ export default function DialogoTarea({
               <TextField
                 size="small"
                 fullWidth
-                placeholder="Agregar un paso y Enter"
+                {...UNA_LINEA_QUE_CRECE}
+                placeholder={b.checklist.length ? 'Otro paso y Enter' : 'Ej.: Pedir el informe a la UGEL, y Enter'}
+                inputProps={{ 'aria-label': 'Nuevo paso de la lista de verificación' }}
                 value={nuevoPunto}
-                onChange={(e) => setNuevoPunto(e.target.value)}
+                onChange={(e) => setNuevoPunto(sinSaltos(e.target.value))}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                     e.preventDefault()
                     agregarPunto()
                   }
@@ -372,10 +460,10 @@ export default function DialogoTarea({
             <Typography variant="subtitle2" sx={{ mb: 1 }}>Conversación y cambios</Typography>
             <Box sx={{ display: 'grid', gap: 0.75, mb: 1 }}>
               {(tarea.comentarios ?? []).map((c) => (
-                <Box key={c.id} sx={{ fontSize: 13.5, color: c.sistema ? 'text.secondary' : 'text.primary', pl: c.sistema ? 0 : 1, borderLeft: c.sistema ? 'none' : '2px solid', borderColor: 'divider' }}>
-                  <Typography component="span" sx={{ fontWeight: 600, fontSize: 12.5 }}>{c.usuario || 'Sistema'}</Typography>
+                <Box key={c.id} sx={{ fontSize: 14, color: c.sistema ? 'text.secondary' : 'text.primary', pl: c.sistema ? 0 : 1, borderLeft: c.sistema ? 'none' : '2px solid', borderColor: 'divider' }}>
+                  <Typography component="span" sx={{ fontWeight: 600, fontSize: 13 }}>{c.usuario || 'Sistema'}</Typography>
                   <Typography component="span" variant="caption" color="text.secondary"> · {hace(c.creado_en)}</Typography>
-                  <Typography sx={{ fontSize: 13.5, whiteSpace: 'pre-wrap', fontStyle: c.sistema ? 'italic' : 'normal' }}>{c.texto}</Typography>
+                  <Typography sx={{ fontSize: 14, whiteSpace: 'pre-wrap', fontStyle: c.sistema ? 'italic' : 'normal' }}>{c.texto}</Typography>
                 </Box>
               ))}
               {(tarea.comentarios ?? []).length === 0 && comentariosEnEspera.length === 0 && <Typography variant="body2" color="text.secondary">Aún sin comentarios.</Typography>}
@@ -394,7 +482,7 @@ export default function DialogoTarea({
         {puedeEliminar && (
           <Button color="error" startIcon={<DeleteOutlineIcon />} onClick={() => void eliminar()} sx={{ mr: 'auto' }}>Eliminar</Button>
         )}
-        <Button onClick={cerrar}>{soloLectura ? 'Cerrar' : 'Cancelar'}</Button>
+        {!soloLectura && <Button onClick={cerrar}>Cancelar</Button>}
         {!soloLectura && <Button variant="contained" onClick={() => void guardar()} disabled={ocupado || !b.titulo.trim()}>{idActual ? 'Guardar' : parecida ? 'Crear igual' : 'Crear tarea'}</Button>}
       </DialogActions>
     </Dialog>

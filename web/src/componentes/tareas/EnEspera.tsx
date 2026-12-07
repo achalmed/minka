@@ -33,7 +33,7 @@ export default function EnEsperaLista({ lista, campo = 'texto' }: { lista: Cambi
   return (
     <Box sx={{ display: 'grid', gap: 0.5, my: 0.5 }}>
       {lista.map((c) => (
-        <Box key={c.id} sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.75, px: 1, py: 0.5, borderRadius: 1, bgcolor: PALETA.superficieTenue, opacity: 0.8, fontSize: 13.5 }}>
+        <Box key={c.id} sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.75, px: 1, py: 0.5, borderRadius: 1, bgcolor: PALETA.superficieTenue, opacity: 0.8, fontSize: 14 }}>
           <ScheduleIcon sx={{ fontSize: 15, mt: '2px', color: PALETA.textoTenue, flexShrink: 0 }} />
           <Box sx={{ minWidth: 0, flex: 1 }}>
             <Box component="span" sx={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{String(cuerpoDe(c)[campo] ?? '')}</Box>

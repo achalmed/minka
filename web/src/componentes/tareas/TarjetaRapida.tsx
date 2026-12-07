@@ -1,0 +1,147 @@
+/**
+ * EL MARCO DE LA TARJETA RÁPIDA (2026-11-24): el de la Agenda (2026-10-19), común también a las tareas. Tocar algo abre esta
+ * tarjeta y no su formulario: cabecera de color, los datos de un vistazo, lo que se hace con ello en una línea y, al pie,
+ * el anterior y el siguiente (deslizando, con flechas o con las teclas) y «Abrir formulario».
+ */
+import { useEffect, useRef, useState, type PointerEvent as PointerEventReact, type ReactNode } from 'react'
+import Box from '@mui/material/Box'
+import Button from '@mui/material/Button'
+import Chip from '@mui/material/Chip'
+import Dialog from '@mui/material/Dialog'
+import IconButton from '@mui/material/IconButton'
+import Typography from '@mui/material/Typography'
+import useMediaQuery from '@mui/material/useMediaQuery'
+import { useTheme } from '@mui/material/styles'
+import ChevronLeftIcon from '@mui/icons-material/ChevronLeft'
+import ChevronRightIcon from '@mui/icons-material/ChevronRight'
+import CloseIcon from '@mui/icons-material/Close'
+import EditOutlinedIcon from '@mui/icons-material/EditOutlined'
+import { Link as RouterLink } from 'react-router'
+import { PALETA } from '@qillqa/tiqsi'
+import { MESES, desdeIso, rutaVinculo } from './calendario'
+import type { Vinculo } from './tipos'
+
+export default function TarjetaRapida({ abierta, identidad, color, fondo, rotulo, marcas, titulo, tachado = false, dia, children, acciones, pie, alCerrar, alAnterior, alSiguiente, posicion, total, queEs, alFormulario, formularioPrincipal = false }: {
+  abierta: boolean
+  /** Cambia con cada cosa mostrada (reinicia el deslizamiento). */
+  identidad: string
+  color: string
+  fondo: string
+  /** Arriba, en mayúsculas: el tipo, la prioridad. */
+  rotulo: string
+  marcas?: ReactNode
+  titulo: string
+  tachado?: boolean
+  /** AAAA-MM-DD, el recuadro del día. */
+  dia?: string | null
+  children: ReactNode
+  acciones?: ReactNode
+  /** En el pie, antes de «Abrir formulario». */
+  pie?: ReactNode
+  alCerrar: () => void
+  alAnterior?: () => void
+  alSiguiente?: () => void
+  /** Desde 1; 0 = fuera de la lista (no se dice). */
+  posicion: number
+  total: number
+  /** «Evento», «Tarea»: para quien usa lector de pantalla. */
+  queEs: string
+  alFormulario: () => void
+  formularioPrincipal?: boolean
+}) {
+  const celular = useMediaQuery(useTheme().breakpoints.down('sm'))
+  const toque = useRef<{ x: number; y: number; t: number } | null>(null)
+  const [dx, setDx] = useState(0)
+  useEffect(() => { setDx(0) }, [identidad])
+  const alBajar = (ev: PointerEventReact<HTMLDivElement>) => { toque.current = { x: ev.clientX, y: ev.clientY, t: performance.now() } }
+  const alMover = (ev: PointerEventReact<HTMLDivElement>) => { const t = toque.current; if (t && Math.abs(ev.clientX - t.x) > Math.abs(ev.clientY - t.y)) setDx(ev.clientX - t.x) }
+  const alSoltar = (ev: PointerEventReact<HTMLDivElement>) => {
+    const t = toque.current
+    toque.current = null
+    setDx(0)
+    if (!t) return
+    const d = ev.clientX - t.x
+    const rapido = performance.now() - t.t < 400
+    if (Math.abs(d) < Math.abs(ev.clientY - t.y) * 1.5) return
+    if (Math.abs(d) >= 80 || (rapido && Math.abs(d) >= 40)) {
+      if (d < 0) alSiguiente?.()
+      else alAnterior?.()
+    }
+  }
+  return (
+    <Dialog
+      open={abierta}
+      onClose={alCerrar}
+      fullWidth
+      maxWidth="xs"
+      onKeyDown={(ev) => {
+        // Las teclas de la tarjeta, no las de un campo o un botón suyos (escribir la hora, o Intro en «Confirmar»).
+        if ((ev.target as HTMLElement).closest('input, textarea, button, a')) return
+        if (ev.key === 'ArrowRight') alSiguiente?.()
+        else if (ev.key === 'ArrowLeft') alAnterior?.()
+        else if (ev.key === 'Enter') alFormulario()
+      }}
+      PaperProps={{ sx: { borderRadius: 3, overflow: 'hidden', m: celular ? 1.5 : 4, width: celular ? 'calc(100% - 24px)' : undefined } }}
+    >
+      {abierta && (
+        <Box onPointerDown={alBajar} onPointerMove={alMover} onPointerUp={alSoltar} onPointerCancel={() => { toque.current = null; setDx(0) }} sx={{ touchAction: 'pan-y', userSelect: 'none', minWidth: 0, maxWidth: '100%', overflowX: 'hidden', overflowY: 'auto', transform: dx ? `translateX(${dx * 0.35}px)` : 'none', transition: dx ? 'none' : 'transform .2s ease-out' }}>
+          <Box sx={{ bgcolor: fondo, px: 2, pt: 1.5, pb: 1.25, display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+            <Box sx={{ flex: 1, minWidth: 0 }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mb: 0.5, flexWrap: 'wrap' }}>
+                <Typography sx={{ fontSize: 12, fontWeight: 700, letterSpacing: 0.4, textTransform: 'uppercase', color }}>{rotulo}</Typography>
+                {marcas}
+              </Box>
+              <Typography component="h2" sx={{ fontSize: titulo.length > 120 ? 16 : 20, fontWeight: 600, lineHeight: 1.25, color: PALETA.texto, overflowWrap: 'anywhere', textDecoration: tachado ? 'line-through' : 'none' }}>{titulo}</Typography>
+            </Box>
+            {/* El día, como en un calendario: se lee antes que la línea de la hora. */}
+            {dia && (
+              <Box sx={{ flexShrink: 0, width: 54, textAlign: 'center', bgcolor: PALETA.superficie, borderRadius: 2, py: 0.5, mt: 0.25 }}>
+                <Typography sx={{ fontSize: 11, fontWeight: 700, letterSpacing: 0.5, textTransform: 'uppercase', color, lineHeight: 1.2 }}>{MESES[desdeIso(dia).getMonth()].slice(0, 3)}</Typography>
+                <Typography sx={{ fontSize: 24, fontWeight: 700, lineHeight: 1.1, color: PALETA.texto }}>{desdeIso(dia).getDate()}</Typography>
+              </Box>
+            )}
+            <IconButton size="small" onClick={alCerrar} aria-label="Cerrar" sx={{ mt: -0.5, mr: -0.75 }}><CloseIcon fontSize="small" /></IconButton>
+          </Box>
+          <Box sx={{ px: 2, py: 1.5, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 1.1, minWidth: 0 }}>{children}</Box>
+          {acciones && <Box onPointerDown={(ev) => ev.stopPropagation()} sx={{ px: 2, pb: 1.5 }}>{acciones}</Box>}
+          {/* Pie: anterior y siguiente, la posición y «Abrir formulario». */}
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 1, pb: 1.25, pt: 0.25 }}>
+            <IconButton size="small" onClick={alAnterior} disabled={!alAnterior} aria-label={`${queEs} anterior`}><ChevronLeftIcon /></IconButton>
+            <Typography variant="caption" sx={{ color: 'text.secondary', fontVariantNumeric: 'tabular-nums', minWidth: 44, textAlign: 'center' }}>{posicion ? `${posicion} de ${total}` : ''}</Typography>
+            <IconButton size="small" onClick={alSiguiente} disabled={!alSiguiente} aria-label={`${queEs} siguiente`}><ChevronRightIcon /></IconButton>
+            <Box sx={{ flex: 1 }} />
+            {pie}
+            <Button size="small" variant={formularioPrincipal ? 'contained' : 'outlined'} startIcon={<EditOutlinedIcon />} onClick={alFormulario} sx={{ ml: 0.5 }}>Abrir formulario</Button>
+          </Box>
+        </Box>
+      )}
+    </Dialog>
+  )
+}
+
+export function Fila({ icono, texto, fuerte }: { icono: ReactNode; texto: ReactNode; fuerte?: boolean }) {
+  return (
+    <Box sx={{ display: 'flex', gap: 1.25, alignItems: 'flex-start', color: 'text.secondary' }}>
+      <Box sx={{ display: 'flex', mt: '1px', flexShrink: 0 }}>{icono}</Box>
+      <Typography variant="body2" component="div" sx={{ color: fuerte ? 'text.primary' : 'text.secondary', fontWeight: fuerte ? 600 : 400, overflowWrap: 'anywhere', wordBreak: 'break-word', minWidth: 0, flex: 1 }}>{texto}</Typography>
+    </Box>
+  )
+}
+
+/** Lo vinculado, con su enlace; nada si no hay. */
+export function Vinculados({ vinculos }: { vinculos: Vinculo[] }) {
+  const sx = { height: 'auto', minHeight: 24, fontSize: 12, bgcolor: PALETA.superficieMedia, maxWidth: '100%', '& .MuiChip-label': { whiteSpace: 'normal', overflowWrap: 'anywhere', py: 0.25 } } as const
+  return (
+    <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
+      {vinculos.map((v) => {
+        const ruta = rutaVinculo(v.id)
+        return ruta
+          ? <Chip key={v.id} size="small" clickable component={RouterLink} to={ruta} label={v.texto} sx={sx} />
+          : <Chip key={v.id} size="small" label={v.texto} sx={sx} />
+      })}
+    </Box>
+  )
+}
+
+/** El texto largo, con su propio desplazamiento. */
+export const SX_DESCRIPCION = { color: 'text.primary', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'break-word', minWidth: 0, maxHeight: '12em', overflowY: 'auto' } as const

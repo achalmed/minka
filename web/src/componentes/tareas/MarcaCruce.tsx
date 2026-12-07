@@ -39,7 +39,7 @@ export default function MarcaCruce({ forma = 'columna' }: { forma?: 'columna' | 
 /** Una línea tenue que avisa y lleva a donde está el asunto: punto arena, texto gris, flecha. */
 export function LineaAtencion({ texto, alPulsar, sx }: { texto: string; alPulsar: () => void; sx?: object }) {
   return (
-    <ButtonBase onClick={alPulsar} sx={{ display: 'flex', width: '100%', justifyContent: 'flex-start', alignItems: 'center', gap: 1, px: 2, py: 0.5, fontSize: 12.5, color: 'text.secondary', textAlign: 'left', ...sx }}>
+    <ButtonBase onClick={alPulsar} sx={{ display: 'flex', width: '100%', justifyContent: 'flex-start', alignItems: 'center', gap: 1, px: 2, py: 0.5, fontSize: 13, color: 'text.secondary', textAlign: 'left', ...sx }}>
       <Box component="span" sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: PALETA.dorado, flexShrink: 0 }} />
       <Box component="span" sx={{ flex: 1 }}>{texto}</Box>
       <ChevronRightIcon sx={{ fontSize: 18, color: 'text.disabled' }} />

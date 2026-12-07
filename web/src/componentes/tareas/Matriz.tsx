@@ -6,66 +6,58 @@
  * Nadie ordena aquí a mano: cada tarea cae en su cuadrante por su PLAZO (urgente = vence en 2
  * días o menos, o prioridad «urgente») y su IMPORTANCIA (marcada, o prioridad alta). Las tareas
  * que el sistema crea solo (recibidos, encargos, pasos del trámite) también llegan aquí.
- * Arrastrar una tarjeta a otro cuadrante cambia su importancia o su prioridad; el plazo no se
- * toca (si vence pronto, sigue siendo urgente y se avisa).
+ * Arrastrar una tarjeta a otro cuadrante (o elegirlo en su «⋮ Mover a…», que es lo que se hace con el dedo:
+ * en el celular no se arrastra) cambia su importancia o su prioridad; el plazo no se toca (si vence pronto,
+ * sigue siendo urgente y se avisa).
+ *
+ * Cómo se ve (2026-10-22, Edison: «que sus tarjetas sean similares a las del tablero; la barra horizontal colorida se
+ * ve fea»): cada cuadrante es una columna como las del tablero (fondo tenue, punto de color, título y conteo), sin
+ * franja arriba; sus tarjetas, las mismas del tablero (blancas, redondeadas, con plazo, responsable e iniciales).
+ * 2026-11-09 (Edison: «que se vea completa en una pantalla»): en el escritorio los cuatro cuadrantes caben en la ventana y
+ * cada uno se desplaza por su cuenta; en el celular van uno debajo de otro. Lo escrito a mano va primero.
+ * 2026-11-24: las tarjetas son las de la Agenda (`FichaTarea.tsx`, la misma del Tablero) y tocarlas abre la tarjeta rápida.
  */
-import { useMemo, useState, type DragEvent } from 'react'
+import { Fragment, useMemo, useState, type DragEvent } from 'react'
 import Box from '@mui/material/Box'
-import ButtonBase from '@mui/material/ButtonBase'
 import Typography from '@mui/material/Typography'
-import EventOutlinedIcon from '@mui/icons-material/EventOutlined'
-import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined'
-import { api, PALETA, avisar } from '@qillqa/tiqsi'
+import useMediaQuery from '@mui/material/useMediaQuery'
+import { useTheme } from '@mui/material/styles'
+import { api, PALETA, avisar, Desplazable, useAltoHastaAbajo } from '@qillqa/tiqsi'
 import { avisarCambio, mensajeError } from './datos'
-import { isoDia, textoPlazo } from './calendario'
-import { cuadranteDe, type Cuadrante, type Prioridad, type Tarea } from './tipos'
+import { usePunteroFino } from './apoyo'
+import FichaTarea from './FichaTarea'
+import { colorCuadrante } from './coloresTarea'
+import { cambioPara, ordenMatriz } from './organizar'
+import { isoDia } from './calendario'
+import { RotuloGrupo } from './OpcionesVista'
+import { disponer, type VistaTareas } from './vistaTareas'
+import { CUADRANTES, cuadranteDe, type Cuadrante, type Tarea } from './tipos'
 
-const CUADRANTES: { clave: Cuadrante; titulo: string; ayuda: string; color: string }[] = [
-  { clave: 'hacer', titulo: 'Hacer ahora', ayuda: 'Urgente e importante', color: PALETA.guinda },
-  { clave: 'planificar', titulo: 'Planificar', ayuda: 'Importante, sin apuro', color: PALETA.dorado },
-  { clave: 'delegar', titulo: 'Delegar', ayuda: 'Urgente, poco importante', color: PALETA.textoSecundario },
-  { clave: 'despues', titulo: 'Después', ayuda: 'Ni urgente ni importante', color: PALETA.textoTenue },
-]
-
-/** Lo que cambia al soltar una tarjeta en un cuadrante (el plazo, nunca). */
-function cambioPara(t: Tarea, destino: Cuadrante): { importante: boolean; prioridad: Prioridad } {
-  const p = t.prioridad
-  const porFecha = t.vence_en !== null && new Date(t.vence_en).getTime() <= Date.now() + 2 * 864e5
-  switch (destino) {
-    case 'hacer':
-      return { importante: true, prioridad: porFecha ? p : 'urgente' }
-    case 'planificar':
-      return { importante: true, prioridad: p === 'urgente' ? 'alta' : p }
-    case 'delegar':
-      return { importante: false, prioridad: porFecha ? (p === 'alta' ? 'normal' : p) : 'urgente' }
-    default:
-      return { importante: false, prioridad: p === 'alta' || p === 'urgente' ? 'normal' : p }
-  }
-}
-
-export default function Matriz({ tareas, alAbrir, soloLectura, alCambiarLocal }: {
+export default function Matriz({ tareas, vista, alAbrir, soloLectura, alCambiarLocal }: {
   tareas: Tarea[]
+  /** En qué orden y en qué grupos van las tarjetas de cada cuadrante. */
+  vista: VistaTareas
   alAbrir: (t: Tarea) => void
   soloLectura: boolean
   alCambiarLocal: (id: number, cambio: Partial<Tarea>) => void
 }) {
   const [sobre, setSobre] = useState<Cuadrante | null>(null)
-  const abiertas = tareas.filter((t) => t.estado !== 'hecha' && t.estado !== 'cancelada')
+  const ancha = useMediaQuery(useTheme().breakpoints.up('md'))
+  const { ref, alto } = useAltoHastaAbajo(ancha)
+  const abiertas = useMemo(() => tareas.filter((t) => t.estado !== 'hecha' && t.estado !== 'cancelada'), [tareas])
   const por = useMemo(() => {
     const m: Record<Cuadrante, Tarea[]> = { hacer: [], planificar: [], delegar: [], despues: [] }
     for (const t of abiertas) m[t.cuadrante ?? cuadranteDe(t)].push(t)
-    for (const k of Object.keys(m) as Cuadrante[]) {
-      m[k].sort((a, b) => (a.vence_en ?? '9999').localeCompare(b.vence_en ?? '9999'))
-    }
     return m
   }, [abiertas])
-  const hoy = isoDia(new Date())
 
-  const soltar = async (e: DragEvent, destino: Cuadrante) => {
-    e.preventDefault()
-    setSobre(null)
-    const t = abiertas.find((x) => x.id === Number(e.dataTransfer.getData('text/x-tarea')))
-    if (!t || (t.cuadrante ?? cuadranteDe(t)) === destino) return
+  // Arrastrar solo con ratón o panel táctil (con el dedo, «⋮ Mover a…»; la pulsación larga de Android no arrastra).
+  const fino = usePunteroFino()
+  const arrastrable = !soloLectura && fino
+
+  // Un solo camino para soltar y para «Mover a…»: cambia importancia o prioridad; el plazo no se toca.
+  const mover = async (t: Tarea, destino: Cuadrante) => {
+    if ((t.cuadrante ?? cuadranteDe(t)) === destino) return
     const cambio = cambioPara(t, destino)
     const queda = cuadranteDe({ ...t, ...cambio })
     alCambiarLocal(t.id, { ...cambio, cuadrante: queda })
@@ -78,55 +70,56 @@ export default function Matriz({ tareas, alAbrir, soloLectura, alCambiarLocal }:
     avisarCambio()
   }
 
+  const soltar = (e: DragEvent, destino: Cuadrante) => {
+    e.preventDefault()
+    setSobre(null)
+    const t = abiertas.find((x) => x.id === Number(e.dataTransfer.getData('text/x-tarea')))
+    if (t) void mover(t, destino)
+  }
+
   return (
-    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 1.5 }}>
+    <Box
+      ref={ref}
+      sx={{
+        display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(2, minmax(0, 1fr))' }, gap: 1.5,
+        ...(ancha ? { height: `max(520px, calc(${alto} - 24px))`, gridTemplateRows: 'repeat(2, minmax(0, 1fr))', pb: 1 } : {}),
+      }}
+    >
       {CUADRANTES.map((c) => (
         <Box
           key={c.clave}
-          onDragOver={(e) => { if (!soloLectura) { e.preventDefault(); setSobre(c.clave) } }}
-          onDragLeave={() => setSobre((s) => (s === c.clave ? null : s))}
-          onDrop={(e) => void soltar(e, c.clave)}
+          onDragOver={(e) => { if (arrastrable) { e.preventDefault(); if (sobre !== c.clave) setSobre(c.clave) } }}
+          onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setSobre((s) => (s === c.clave ? null : s)) }}
+          onDrop={(e) => soltar(e, c.clave)}
           sx={{
-            borderRadius: 2.5, border: '1px solid', borderColor: sobre === c.clave ? c.color : 'divider',
-            bgcolor: sobre === c.clave ? PALETA.velo : 'background.paper', p: 1.25, minHeight: { md: 240 },
-            borderTop: `3px solid ${c.color}`,
+            display: 'flex', flexDirection: 'column', minHeight: 0, borderRadius: 3, border: '1px solid',
+            borderColor: sobre === c.clave ? PALETA.bordeFuerte : 'divider',
+            bgcolor: sobre === c.clave ? PALETA.velo : `color-mix(in srgb, ${PALETA.superficieTenue} 74%, transparent)`,
+            transition: 'border-color .15s, background-color .15s',
           }}
         >
-          <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, mb: 1 }}>
-            <Typography sx={{ fontWeight: 700, fontSize: 14.5, color: c.color }}>{c.titulo}</Typography>
-            <Typography variant="caption" color="text.secondary" sx={{ flex: 1 }}>{c.ayuda}</Typography>
-            <Typography variant="caption" color="text.secondary">{por[c.clave].length}</Typography>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, pt: 1.1, pb: 0.9, flexShrink: 0 }}>
+            <Box component="span" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: colorCuadrante(c.clave), flexShrink: 0 }} />
+            <Typography sx={{ fontWeight: 700, fontSize: 14 }}>{c.titulo}</Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ flex: 1, minWidth: 0 }} noWrap>{c.ayuda}</Typography>
+            <Typography sx={{ fontSize: 12, color: 'text.secondary', fontWeight: 600 }}>{por[c.clave].length}</Typography>
           </Box>
-          {por[c.clave].length === 0 && (
-            <Typography variant="caption" color="text.disabled">Nada aquí.</Typography>
-          )}
-          <Box sx={{ display: 'grid', gap: 0.75, maxHeight: { md: 420 }, overflowY: 'auto' }}>
-            {por[c.clave].map((t) => (
-              <Box
-                key={t.id}
-                draggable={!soloLectura}
-                onDragStart={(e) => { e.dataTransfer.setData('text/x-tarea', String(t.id)); e.dataTransfer.effectAllowed = 'move' }}
-                sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 1.5, bgcolor: PALETA.superficieTenue, cursor: soloLectura ? 'default' : 'grab' }}
-              >
-                <ButtonBase onClick={() => alAbrir(t)} sx={{ display: 'block', width: '100%', textAlign: 'left', px: 1, py: 0.75 }}>
-                  <Typography sx={{ fontSize: 13, lineHeight: 1.35, overflowWrap: 'anywhere' }}>{t.titulo}</Typography>
-                  <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', mt: 0.25, fontSize: 11.5, color: 'text.secondary', flexWrap: 'wrap' }}>
-                    {t.vence_fecha && (
-                      <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.25, color: t.vencida ? PALETA.error : 'inherit', fontWeight: t.vencida ? 600 : 400 }}>
-                        <EventOutlinedIcon sx={{ fontSize: 13 }} />{textoPlazo(t.vence_fecha, t.vence_hora, hoy)}
-                      </Box>
-                    )}
-                    {t.responsable && <span>{t.responsable.split(' ')[0]}</span>}
-                    {t.origen === 'automatica' && (
-                      <Box component="span" title="La creó el sistema" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.25, color: PALETA.dorado }}>
-                        <AutoAwesomeOutlinedIcon sx={{ fontSize: 12 }} />automática
-                      </Box>
-                    )}
-                  </Box>
-                </ButtonBase>
-              </Box>
+          {/* Escritorio: cada cuadrante se desplaza por su cuenta; celular: crece y se desplaza la página. */}
+          <Desplazable sx={{ flex: 1, minHeight: 0 }} sxContenido={{ display: 'grid', gap: 0.75, px: 1.1, pb: 1.1, minHeight: { md: '100%' }, alignContent: 'start' }}>
+            {por[c.clave].length === 0 && <Typography variant="caption" color="text.disabled" sx={{ px: 0.5, py: 1 }}>Nada aquí.</Typography>}
+            {disponer(por[c.clave], vista, ordenMatriz, isoDia(new Date())).map((g) => (
+              <Fragment key={g.clave}>
+                {g.titulo && <RotuloGrupo titulo={g.titulo} n={g.tareas.length} />}
+                {g.tareas.map((t) => (
+                  <FichaTarea
+                    key={t.id} t={t} arrastrable={arrastrable} alAbrir={() => alAbrir(t)}
+                    alArrastrar={(e) => { e.dataTransfer.setData('text/x-tarea', String(t.id)); e.dataTransfer.effectAllowed = 'move' }}
+                    destinos={soloLectura ? [] : CUADRANTES.filter((x) => x.clave !== c.clave).map((x) => ({ clave: x.clave, nombre: x.titulo, color: colorCuadrante(x.clave), alElegir: () => void mover(t, x.clave) }))}
+                  />
+                ))}
+              </Fragment>
             ))}
-          </Box>
+          </Desplazable>
         </Box>
       ))}
     </Box>

@@ -19,7 +19,7 @@ de la entidad y `con_hora=False` (se muestra solo la fecha).
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from tiqsi.bandeja_sql import tabla_bandeja
@@ -56,6 +56,8 @@ class Tarea(BaseMinka):
     id: Mapped[int] = mapped_column(primary_key=True)
     despacho_id: Mapped[int] = mapped_column(Integer, default=1)
     titulo: Mapped[str] = mapped_column(Text)
+    # El último título que escribió el sistema (tareas automáticas, 2026-11-12): se recompone solo si `titulo` sigue igual.
+    titulo_auto: Mapped[str] = mapped_column(Text, default="", server_default="")
     descripcion: Mapped[str] = mapped_column(Text, default="")
     # por_hacer | en_curso | en_espera | hecha | cancelada (servicios/tareas_reglas.py)
     estado: Mapped[str] = mapped_column(String(20), default="por_hacer", index=True)
@@ -141,6 +143,9 @@ class EventoAgenda(BaseMinka):
     recurrencia: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     # Ocurrencias de la serie que no se realizan (fechas ISO de inicio).
     excepciones: Mapped[list] = mapped_column(JSONB, default=list)
+    # Lo que una ocurrencia de la serie tiene de suyo (2026-11-11): {"AAAA-MM-DD": {responsable_id, titulo, descripcion}}.
+    # Las demás fechas no heredan el responsable, el ordinal del título ni la agenda de la primera (minka/ocurrencias.py).
+    ocurrencias: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
     responsable_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     origen: Mapped[str] = mapped_column(String(30), default="qillqa")
     externo_id: Mapped[str] = mapped_column(String(300), default="", index=True)
@@ -149,12 +154,21 @@ class EventoAgenda(BaseMinka):
     # evita repetirlo (se vacía al cambiar el inicio).
     recordatorio_minutos: Mapped[int | None] = mapped_column(Integer, nullable=True)
     recordatorio_avisado_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Varios recordatorios (2026-11-09, Edison: «el recordatorio debe ser de selección múltiple»): minutos antes del
+    # inicio (0 = a la hora); NULL = lo de `recordatorio_minutos` (o el del tipo); [] = ninguno. Vale también para las
+    # series, por ocurrencia. `recordatorios_avisados`: «<inicio ISO>|<minutos>» de lo ya avisado (los últimos 60).
+    recordatorios: Mapped[list | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    recordatorios_avisados: Mapped[list] = mapped_column(JSONB, default=list)
     version: Mapped[int] = mapped_column(Integer, default=1)
     creado_por: Mapped[int | None] = mapped_column(Integer, nullable=True)
     creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     actualizado_en: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+    # Una SOLICITUD puesta en el calendario como «por confirmar» (2026-11-24): la secretaria elige cuáles se ven, tenues y
+    # con su etiqueta, al lado de lo confirmado. Solo se mira mientras está por confirmar (`agenda_reglas.POR_CONFIRMAR`);
+    # la programación, los recordatorios, los choques y el ICS siguen viendo solo lo confirmado.
+    puesta_en_calendario: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     # Quién lo cambió por última vez (2026-10-18): la ficha lo dice en una línea tenue.
     actualizado_por: Mapped[int | None] = mapped_column(Integer, nullable=True)
 

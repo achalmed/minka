@@ -23,7 +23,8 @@ ESTADOS = ("por_hacer", "en_curso", "en_espera", "hecha", "cancelada")
 ETIQUETA_ESTADO = {
     "por_hacer": "Por hacer",
     "en_curso": "En curso",
-    "en_espera": "En espera",
+    # 2026-11-09 (Edison): ningún flujo automático la usa; se nombra por lo que es, algo que depende de otro.
+    "en_espera": "Esperando a otros",
     "hecha": "Hecha",
     "cancelada": "Cancelada",
 }
@@ -48,6 +49,26 @@ def normalizar(texto: str) -> str:
     """Minúsculas y sin tildes (la ñ se conserva)."""
     t = unicodedata.normalize("NFD", (texto or "").lower().replace("ñ", "\0"))
     return "".join(c for c in t if unicodedata.category(c) != "Mn").replace("\0", "ñ")
+
+
+# --- búsqueda ------------------------------------------------------------------------------
+
+# Sin la extensión unaccent, la base quita tildes con translate(): estas dos cadenas van juntas, letra por letra. Las
+# mayúsculas con tilde también, por si la base no las baja con lower() (LC_CTYPE «C»).
+CON_TILDE = "áéíóúüñàèìòùÁÉÍÓÚÜÑÀÈÌÒÙ"
+SIN_TILDE = "aeiouunaeiou" * 2
+
+
+def terminos_busqueda(q: str | None) -> list[str]:
+    """Las palabras de una búsqueda, en minúsculas y sin tildes (la ñ como n, igual que `translate` en la base) y sin
+    repetir. Vacía si no hay nada que buscar."""
+    t = unicodedata.normalize("NFD", (q or "").lower())
+    t = "".join(c for c in t if unicodedata.category(c) != "Mn")
+    vistos: list[str] = []
+    for palabra in t.split():
+        if palabra not in vistos:
+            vistos.append(palabra)
+    return vistos
 
 
 # --- alta rápida ---------------------------------------------------------------------------
@@ -260,6 +281,35 @@ def rango_vista(vista: str, ahora: datetime, tz: tzinfo) -> tuple[datetime | Non
     return None, None
 
 
+# Cuánto atrás se cuenta una tarea vencida (2026-11-12): «tarea.vencida» es el momento en que vence, no el atraso de
+# siempre; la primera vuelta tras publicar no suelta de golpe todo lo vencido de antes.
+VENTANA_VENCIDA = timedelta(hours=48)
+
+
+def momento_de_vencer(vence_en: datetime, con_hora: bool, tz: tzinfo) -> datetime:
+    """Cuándo vence de verdad: a su hora, o al terminar su día (local). Pura."""
+    if con_hora:
+        return vence_en
+    dia = vence_en.astimezone(tz).date() + timedelta(days=1)
+    return datetime(dia.year, dia.month, dia.day, tzinfo=tz)
+
+
+def clave_vencida(tarea_id: int, vence_en: datetime) -> str:
+    """La clave de «tarea.vencida»: una por tarea y por vencimiento (si se cambia el plazo y vuelve a vencer, otra)."""
+    return f"tarea:{tarea_id}:vencida:{vence_en.isoformat()}"
+
+
+def vencidas_por_contar(tareas, ahora: datetime, tz: tzinfo, ventana: timedelta = VENTANA_VENCIDA) -> list:
+    """Las tareas abiertas que vencieron dentro de la `ventana`, con su clave: [(tarea, clave)]. Pura."""
+    salida = []
+    for t in tareas:
+        if t.vence_en is None or not vencida_o_pasada(t, ahora, tz)[0]:
+            continue
+        if momento_de_vencer(t.vence_en, t.con_hora, tz) >= ahora - ventana:
+            salida.append((t, clave_vencida(t.id, t.vence_en)))
+    return salida
+
+
 def vencida(vence_en: datetime | None, con_hora: bool, estado: str, ahora: datetime, tz: tzinfo) -> bool:
     """Una tarea con fecha (sin hora) vence al terminar su día; con hora, a esa hora."""
     if vence_en is None or estado in CERRADOS:
@@ -269,10 +319,33 @@ def vencida(vence_en: datetime | None, con_hora: bool, estado: str, ahora: datet
     return vence_en.astimezone(tz).date() < ahora.astimezone(tz).date()
 
 
+def es_actividad(titulo: str, origen: str = "", clase: str = "") -> bool:
+    """Una reunión, un foro, una audiencia: algo que se celebra en una fecha, no un encargo. Lo elegido por una persona, o el
+    título. Un vínculo a un evento no basta: «Enviar el acta», vinculada a la reunión, es una tarea. Pura."""
+    if clase in CLASES:
+        return clase == "externa"
+    return origen != "automatica" and bool(_EXTERNA.match(normalizar(titulo or "").strip()))
+
+
+def vencida_o_pasada(t, ahora: datetime, tz: tzinfo) -> tuple[bool, bool]:
+    """(vencida, pasada) de una tarea (2026-11-24, Edison: «ese evento ya se habrá llevado a cabo»). Un encargo sin hacer
+    vence y sigue pendiente; una actividad cuya fecha pasó ya se celebró: no vence, pasó. Una u otra, o ninguna."""
+    cumplido = vencida(t.vence_en, t.con_hora, t.estado, ahora, tz)
+    actividad = cumplido and es_actividad(getattr(t, "titulo", ""), getattr(t, "origen", "") or "", getattr(t, "clase", "") or "")
+    return cumplido and not actividad, actividad
+
+
+def ya_paso(t, ahora: datetime, tz: tzinfo) -> bool:
+    """Pasó antes de hoy: deja de salir en lo de hoy y de avisarse (el mismo día sigue a la vista)."""
+    return vencida_o_pasada(t, ahora, tz)[1] and t.vence_en.astimezone(tz).date() < ahora.astimezone(tz).date()
+
+
 def orden_lista(t: dict) -> tuple:
-    """Orden de «Mis tareas»: primero lo vencido y con plazo más cercano, después por prioridad."""
+    """Orden de «Mis tareas»: primero lo vencido y con plazo más cercano; con el mismo plazo, lo escrito a mano antes que
+    lo automático (2026-11-09), después por prioridad y lo más reciente primero."""
     vence = t.get("vence_en") or "9999"
-    return (t.get("estado") in CERRADOS, vence, PESO_PRIORIDAD.get(t.get("prioridad") or "normal", 2), t.get("id") or 0)
+    return (t.get("estado") in CERRADOS, vence, bool(t.get("automatica")), PESO_PRIORIDAD.get(t.get("prioridad") or "normal", 2),
+            -(t.get("id") or 0))
 
 
 # --- plantillas de lista de verificación ---------------------------------------------------
@@ -387,6 +460,31 @@ def ahora_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# --- «Mis tareas» para un programa de fuera (2026-10-26) ---------------------------------------
+# Lo lee la suite personal del autor que las lleva a Super Productivity por la API REST de este (meta/docs/decisiones.md
+# §5.2): Minka solo ofrece, no escribe allá. Lo justo para verla y cerrarla: sin descripción, comentarios ni vínculos.
+CERRADAS_DIAS_EXTERNO = 30
+
+
+def tarea_externa(t, tz: tzinfo) -> dict:
+    """Una tarea (el modelo o algo con sus atributos) como la ve un programa de fuera. `vence_dia` es el día del plazo
+    en la zona de la entidad; `vence_en`, el instante, solo si el plazo tiene hora."""
+    vence = t.vence_en.astimezone(tz) if t.vence_en else None
+    return {
+        "id": t.id,
+        "titulo": t.titulo,
+        "estado": t.estado,
+        "estado_nombre": ETIQUETA_ESTADO.get(t.estado, t.estado),
+        "cerrada": t.estado in CERRADOS,
+        "prioridad": t.prioridad,
+        "vence_dia": vence.date().isoformat() if vence else None,
+        "vence_en": vence.isoformat() if vence and t.con_hora else None,
+        "enlace": f"/tareas?tarea={t.id}",
+        "actualizado_en": t.actualizado_en.astimezone(tz).isoformat() if t.actualizado_en else None,
+        "cerrada_en": t.cerrada_en.astimezone(tz).isoformat() if t.cerrada_en else None,
+    }
+
+
 # --- Matriz de Eisenhower (2026-10-08) -------------------------------------------------------
 # Cada tarea cae SOLA en su cuadrante: nadie la ordena a mano (Edison: «con solo llenar un
 # evento debe ir ordenándose en el calendario, en la matriz, en el tablero»).
@@ -499,3 +597,146 @@ def parecido(a: str, b: str, mismo_dia: bool = False) -> float:
     if not pa or not pb:
         return 0.0
     return len(pa & pb) / len(pa | pb) + (0.25 if mismo_dia else 0.0)
+
+
+# --- a mano o automática (2026-11-09) ------------------------------------------------------
+#
+# La secretaria se perdía entre lo que crea el sistema. A MANO es lo que entró por una persona: la ficha o el alta rápida
+# (`qillqa`), el pegado de un prompt (`pegado`) y lo que alguien importó (`superproductivity`, `ics`). AUTOMÁTICA es lo
+# demás: el trámite de los oficios (`automatica`), Inteligencia Legislativa (`inteligencia`), las reglas de eventos
+# (`regla`) y cualquier módulo que cree tareas mañana por «tareas.v1».
+
+ORIGENES_PERSONA = ("qillqa", "pegado", "superproductivity", "ics")
+PROCEDENCIAS = ("manuales", "automaticas", "todas")
+
+
+def es_automatica(origen: str) -> bool:
+    return (origen or "qillqa") not in ORIGENES_PERSONA
+
+
+# --- títulos en tipo oración (2026-11-09) --------------------------------------------------
+#
+# Un título que copia el de un proyecto de ley o un asunto gritado («Ley que DECLARA DE NECESIDAD PÚBLICA…») se lee en
+# tipo oración. Solo se tocan los TRAMOS de tres o más palabras en mayúsculas con al menos dos palabras largas; dentro,
+# se respetan las siglas (las conocidas y toda palabra sin vocales: MTC, PNP), los romanos, lo que lleva cifras y los
+# nombres de lugar y de institución conocidos. Lo que escribe una persona no pasa por aquí.
+
+SIGLAS = {
+    "PL", "CUI", "UGEL", "DL", "DS", "DU", "RM", "RD", "RS", "RJ", "RG", "CR", "CD", "MEF", "MINSA", "MINEDU", "MIDIS",
+    "MIMP", "MIMDES", "MINAGRI", "MIDAGRI", "MINAM", "MINEM", "MINJUS", "MININTER", "MINDEF", "MINCETUR", "PRODUCE",
+    "SUNAT", "SUNARP", "SUNEDU", "SUSALUD", "SUNAFIL", "ONP", "ESSALUD", "PCM", "GORE", "DRE", "DREA", "DIRESA", "ANA",
+    "OEFA", "OSCE", "SIAF", "SEACE", "ONG", "EIRL", "SAC", "PNP", "FFAA", "JNE", "ONPE", "RENIEC", "INEI", "SERVIR",
+    "CTS", "IGV", "UIT", "TUPA", "ROF", "MOF", "CAS", "SIS", "IE", "IIEE", "UE", "UNSCH", "UNI", "UNMSM", "OCI", "CGR",
+    "PIP", "PIA", "PIM", "EPS", "SEDAPAL", "COFOPRI", "PRONIED", "PRONABEC", "QALI", "WARMA", "JUNTOS", "FONCODES",
+    "PROVIAS", "DEVIDA", "INDECI", "CENEPRED", "SENAMHI", "OSINERGMIN", "OSIPTEL", "SUNASS", "INDECOPI", "APCI", "OIT",
+    "OMS", "OEA", "ONU", "EE", "UU", "TC", "PJ", "MP", "JNJ", "DP", "TUO", "NTP", "RER", "EIA", "PAD",
+}
+_NOMBRES = {
+    # Los departamentos y sus capitales, el país y las instituciones que se escriben con mayúscula.
+    "AMAZONAS", "ANCASH", "ÁNCASH", "APURIMAC", "APURÍMAC", "AREQUIPA", "AYACUCHO", "CAJAMARCA", "CALLAO", "CUSCO", "CUZCO",
+    "HUANCAVELICA", "HUANUCO", "HUÁNUCO", "ICA", "JUNIN", "JUNÍN", "LAMBAYEQUE", "LIBERTAD", "LIMA", "LORETO",
+    "MADRE", "DIOS", "MOQUEGUA", "PASCO", "PIURA", "PUNO", "MARTIN", "MARTÍN", "TACNA", "TUMBES", "UCAYALI",
+    "CHACHAPOYAS", "HUARAZ", "ABANCAY", "HUAMANGA", "AYACUCHO", "CHICLAYO", "TRUJILLO", "IQUITOS", "MAYNAS", "PUERTO",
+    "MALDONADO", "CERRO", "MOYOBAMBA", "PUCALLPA", "HUANCAYO", "TARAPOTO", "JULIACA", "CHIMBOTE", "SULLANA",
+    "PERU", "PERÚ", "CONGRESO", "REPÚBLICA", "REPUBLICA", "ESTADO", "NACIÓN", "NACION",
+}
+# Antes de su número («LEY N.° 30057», «OFICIO 12») el nombre de una norma o un documento va con mayúscula.
+_CON_NUMERO = {"LEY", "DECRETO", "RESOLUCIÓN", "RESOLUCION", "ORDENANZA", "OFICIO", "INFORME", "MEMORANDO", "CARTA", "ACUERDO", "EXPEDIENTE"}
+_NUMERO = re.compile(r"^(?:N\.?\s?°|N[º°]|\d)")
+_ROMANO = re.compile(r"^X{0,3}(IX|IV|V?I{0,3})$")
+_VOCAL = re.compile(r"[AEIOUÁÉÍÓÚÜ]")
+
+
+def _letras(token: str) -> str:
+    return "".join(c for c in token if c.isalpha())
+
+
+_CONJUNCIONES = {"Y", "E", "O", "U", "A"}
+
+
+def _gritada(token: str) -> bool:
+    letras = _letras(token)
+    return (len(letras) >= 2 or letras in _CONJUNCIONES) and letras.isupper() and not any(c.isdigit() for c in token)
+
+
+def _conserva(letras: str) -> bool:
+    if letras in _CONJUNCIONES:
+        return False
+    return letras in SIGLAS or bool(_ROMANO.match(letras)) or (len(letras) >= 2 and not _VOCAL.search(letras))
+
+
+def tipo_oracion(texto: str) -> str:
+    """El texto con sus tramos en mayúsculas pasados a tipo oración (siglas, cifras y nombres conocidos intactos). Pura e
+    idempotente."""
+    if not texto:
+        return texto or ""
+    partes = re.split(r"(\s+)", texto)
+    palabras = [i for i, p in enumerate(partes) if p and not p.isspace()]
+    tramos: list[list[int]] = []
+    actual: list[int] = []
+    for i in palabras:
+        if _gritada(partes[i]):
+            actual.append(i)
+        elif any(c.isdigit() for c in partes[i]) or len(_letras(partes[i])) <= 1:
+            # «3», «N.°», «30057,» o «—»: no cortan el tramo ni se tocan.
+            continue
+        else:
+            if actual:
+                tramos.append(actual)
+            actual = []
+    if actual:
+        tramos.append(actual)
+    salida = list(partes)
+    for tramo in tramos:
+        largas = [i for i in tramo if len(_letras(partes[i])) >= 4 and not _conserva(_letras(partes[i]))]
+        if len(tramo) < 3 or len(largas) < 2:
+            continue
+        for i in tramo:
+            letras = _letras(partes[i])
+            if _conserva(letras):
+                continue
+            minus = partes[i].lower()
+            siguiente = next((partes[j] for j in palabras if j > i), "")
+            nombre = letras in _NOMBRES or (letras in _CON_NUMERO and bool(_NUMERO.match(siguiente)))
+            salida[i] = minus[:1].upper() + minus[1:] if nombre else minus
+        # Al empezar el texto o una frase («Revisar: …», «… . Ley»), la primera letra va en mayúscula.
+        primero = tramo[0]
+        previo = "".join(salida[:primero]).rstrip()
+        if not previo or previo[-1] in ".:;!?¿¡(«\"":
+            salida[primero] = salida[primero][:1].upper() + salida[primero][1:]
+    return "".join(salida)
+
+
+# --- lo que se sugiere al despacho (2026-11-09) --------------------------------------------
+#
+# Listas y etiquetas GENÉRICAS del trabajo parlamentario (nada de un despacho en particular): una lista agrupa las tareas
+# de un frente; una etiqueta dice qué hay que hacer o de qué tema trata. Ninguna repite urgencia, importancia, estado ni
+# clase, que ya dicen la matriz y el tablero. Una lista sugerida se crea cuando alguien la elige.
+
+LISTAS_SUGERIDAS = [
+    {"nombre": "Pleno", "descripcion": "Lo que se lleva o se sigue en las sesiones del Pleno."},
+    {"nombre": "Comisiones", "descripcion": "Dictámenes, sesiones y pedidos de las comisiones."},
+    {"nombre": "Semana de representación", "descripcion": "Programación, visitas, viáticos e informe de la semana."},
+    {"nombre": "Fiscalización y pedidos de información", "descripcion": "Oficios de fiscalización, pedidos y su respuesta."},
+    {"nombre": "Proyectos de ley", "descripcion": "Redacción, presentación y seguimiento de los proyectos."},
+    {"nombre": "Atención ciudadana", "descripcion": "Casos, audiencias y pedidos de la ciudadanía."},
+    {"nombre": "Prensa", "descripcion": "Notas, entrevistas, publicaciones y transmisiones."},
+    {"nombre": "Administración de la entidad", "descripcion": "Personal, logística, viáticos y rendiciones."},
+]
+
+ETIQUETAS_SUGERIDAS = [
+    {"grupo": "Acción", "etiquetas": ["llamar", "escribir", "imprimir", "coordinar", "investigar", "visitar"]},
+    {"grupo": "Tema", "etiquetas": ["educación", "salud", "presupuesto", "obras", "agua", "seguridad", "agro", "transporte"]},
+]
+
+
+# --- la vista que recuerda cada persona (2026-11-09) ---------------------------------------
+
+PREFERENCIAS_VISTA = {"procedencia": ("manuales", "automaticas", "todas"), "clase": ("todas", "interna", "externa")}
+PREFERENCIAS_OMISION = {"procedencia": "manuales", "clase": "todas"}
+
+
+def limpiar_preferencias(valor: dict | None) -> dict:
+    """Solo las claves y los valores conocidos; lo demás, el de omisión. Pura."""
+    v = valor if isinstance(valor, dict) else {}
+    return {k: (v.get(k) if v.get(k) in permitidos else PREFERENCIAS_OMISION[k]) for k, permitidos in PREFERENCIAS_VISTA.items()}

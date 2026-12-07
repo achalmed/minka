@@ -33,10 +33,28 @@ def avisar(sesion, usuario_id: int | None, texto: str, tipo: str = "", evitar: i
         "usuario_id": usuario_id, "texto": texto[:500], "tipo": tipo, "destino": destino[:80]}))
 
 
+def bitacora(sesion, usuario_id: int | None, accion: str, detalle: str = "") -> None:
+    """Una anotación en la bitácora de la plataforma (quién hizo qué), como la de la Mesa de Partes: «bitacora.nueva» la
+    recibe Gestión documental tras el commit, con la hora del cambio (2026-11-11, lo que un documento cambió en la agenda)."""
+    sesion.add(SalidaMinka(tipo="bitacora.nueva", origen=ORIGEN, intentos=0, error="", datos={
+        "usuario_id": usuario_id, "accion": accion[:40], "detalle": detalle[:2000],
+        "fecha": datetime.now(timezone.utc).isoformat()}))
+
+
 async def ya_emitido(sesion, nombre: str, clave: str) -> bool:
     """¿Minka ya contó este hecho (misma clave)? Lo usa la programación del día para no repetirse."""
     return (await sesion.execute(select(BANDEJA.c.id).where(
         BANDEJA.c.tipo == nombre, BANDEJA.c.datos["clave"].as_string() == clave).limit(1))).first() is not None
+
+
+async def claves_emitidas(sesion, tipo: str, claves) -> set[str]:
+    """Las `claves` de hechos `tipo` que ya están en la bandeja (2026-11-12: «tarea.vencida», una vez por vencimiento)."""
+    claves = [c for c in claves if c]
+    if not claves:
+        return set()
+    filas = (await sesion.execute(select(BANDEJA.c.datos).where(
+        BANDEJA.c.tipo == tipo, BANDEJA.c.datos["clave"].as_string().in_(claves)))).scalars()
+    return {str((d or {}).get("clave") or "") for d in filas} - {""}
 
 
 async def avisados(sesion, tipo: str, horas: int) -> set[str]:
