@@ -6,6 +6,71 @@ estado: activo
 
 ## [Unreleased]
 
+- **«Vinculada a» dice cómo halló lo que muestra** (2026-12-09, Edison, señalando en rojo ese campo del Nuevo
+  evento: «igual este buscador no es eficiente, mejoremos su capacidad de búsqueda por favor»). El buscador es el de
+  qillqasqa (`GET /api/referencias/buscar`, por «referencias.buscar» del anfitrión) y es allí donde se arregló: cada
+  término vale ahora por sus formas equivalentes —sigla, nombre entero, sinónimo, raíz— y hay tres intentos en
+  cascada, exacta, aproximada y parecida, así que «MINEDU» halla al «Ministerio de Educación» y «Manrrique» a
+  «Manrique». De este lado, el campo **cuenta en una línea** cuál de los tres lo halló y con qué otras formas se
+  buscó, en vez de dar una lista que no se entiende: la línea la redactan `notaDeBusqueda` y `avisaLaBusqueda`
+  (`componentes/tareas/calendario.ts`, puras, con sus pruebas). Con un anfitrión viejo, que no manda `modo`, no se
+  dice nada y todo sigue igual.
+
+- **Volver a pegar el prompt ACTUALIZA la actividad que ya está** (2026-12-08, Edison: «cuando agendo por segunda vez
+  usando el resultado del prompt, debe actualizarse la información de la agenda existente, o crear nuevo si no había,
+  así funciona verdad?»). No funcionaba así: la actividad parecida se **vinculaba** y nada más, de modo que la hora
+  corregida de la citación, la sala nueva o la lista de quiénes entran se quedaban en el texto pegado. Ahora
+  `POST /api/agenda/pegar` devuelve, junto a la que ya existe, **su cuerpo de hoy y qué cambiaría** fila por fila
+  (`agenda_reglas.cambios_de_pegado`, pura y probada): la persona destilda lo que no quiera y lo marcado se guarda con
+  el `PUT` de siempre, que de paso vincula. Reglas: lo vacío del prompt **nunca borra** lo que ya está; el `tipo` y la
+  `modalidad` solo se proponen si dicen algo distinto de su valor por omisión (que es lo que ponen cuando el documento
+  no lo dice); sin hora de fin se conserva **lo que dura** la actividad; los participantes se unen sin repetir; y el
+  **estado no se toca** —confirmar o descartar sigue siendo decisión de la persona—. Las **notas se añaden**, no se
+  reemplazan: la descripción de una actividad detectada dice de qué documento salió, y lo del prompt (quién convoca,
+  cómo se confirma) se pega debajo, solo si no estaba ya —volver a pegar el mismo texto no repite nada—. Sin nada que cambiar, se queda en
+  vincular, como antes. Una **serie** avisa y no se marca sola: el `PUT` la reemplaza entera, así que cambiarle la
+  fecha movería todas sus sesiones y no la de ese día.
+
+- **«Desde el prompt» también en una actividad que ya existe** (2026-12-08, Edison, sobre el formulario: «aquí falta un
+  botón para copiar y pegar resultado de prompt que permita actualizar la información de este formulario»). El botón
+  estaba solo en el evento nuevo, donde el prompt agenda; en la ficha de algo ya agendado había que corregir campo por
+  campo a mano. Ahora el mismo lector, con el cuerpo de la ficha abierta, dice qué cambiaría **en esta ficha** y
+  `PegarEnFicha` vuelca lo marcado **al formulario**: no guarda nada: manda el botón de guardar de siempre, como en el
+  pegado de Gestión documental. Si el texto trae varias actividades, se elige cuál es esta.
+
+- **El PDF de lo vinculado se lee al lado de la actividad** (2026-12-08, Edison: «debe haber un visor de pdf aquí a la
+  derecha para ver los pdfs vinculados de esta agenda» y «cuando haga clic aquí debe abrir una ventana a la derecha
+  para ver el pdf; si un archivo de corto tiempo y se eliminó entonces debe mostrar un mensaje legible que explique»).
+  Una citación llega como recibido y se agenda; para leerla había que salir de la Agenda al módulo del recibido y
+  volver. Ahora, pulsar un oficio o un recibido vinculado —en la **tarjeta rápida** o en la **ficha**— abre su PDF en
+  una columna al costado (`VisorVinculos` sobre el visor del anfitrión); en el celular, a pantalla completa. Lo que ya
+  no está no se queda en «No se pudo abrir el PDF»: el nombre del vínculo lo dice su dueño («… (en la papelera)», «…
+  (eliminado)») y la columna lo **explica en palabras**, con que de la papelera se vuelve y que la actividad conserva
+  el vínculo. Solo se lee aquí lo que es **un archivo** (`pdfDeVinculo`): un informe de la Semana o un proyecto de ley
+  se compilan y se siguen abriendo en su módulo.
+
+- **La tarjeta rápida dice qué actividades siguen en el grupo de Telegram** (2026-12-07, el mismo día del borrado en
+  lote). La ficha ya dejaba gobernar la copia; faltaba verlo sin abrir el formulario, que es lo que se pierde cuando
+  alguien borra todos los mensajes del bot de una vez. Un calendario no tiene filas donde quepa un punto sin
+  ensuciarlo, así que la marca va en la **tarjeta rápida** (`TarjetaEvento`, la que abre un clic en cualquier bloque,
+  en el calendario y en las listas), con sus palabras: «en el grupo», «quitado del grupo» o «sin copia», y el tema y la
+  fecha al pasar por encima. Es la marca de Tiqsi (`MarcaCopiaTelegram`), la misma de la Mesa de Partes y de Gestión
+  documental; quitar y volver a enviar siguen en la ficha, donde se decide. **Una lectura por vista**:
+  `_copias_de_eventos` se lo pide al anfitrión por «redaccion.v1» para todas las ocurrencias de `GET /eventos` de una
+  vez. Si el chat no contesta, la clave NO viaja y la tarjeta no dice nada de la copia: «no se sabe» no es «no salió».
+
+- **La ficha de una actividad gobierna su copia en el grupo de Telegram** (2026-12-07). El 2026-12-07, al querer borrar
+  UN aviso del bot desde Telegram Desktop, «Delete all from Qillqa» borró TODOS los mensajes del bot del grupo; ese menú
+  es de Telegram y no se puede cambiar, así que lo que el sistema manda al grupo se gobierna desde la ficha. En la
+  ventana de una actividad hay ahora una línea tenue que dice en qué tema está su aviso y desde cuándo —o que se quitó,
+  o que nunca salió— con **Quitar de Telegram** (saca la copia del grupo y no toca nada de la actividad ni del chat) y
+  **Volver a enviar** (el aviso con los datos de hoy, citando el anterior, editable antes de mandarlo). La línea es la
+  pieza compartida `@qillqa/tiqsi/copia-telegram`, la misma de Gestión documental y de la Mesa de Partes; los cuatro
+  endpoints `…/telegram` de `api_agenda.py` piden por «redaccion.v1», que el manifiesto declara desde hoy en
+  `aprovecha`. Es gobierno a mano: **el automatismo no cambia**. Una solicitud por confirmar sigue anunciándose en
+  «Solicitudes de reunión» y la confirmada en «Agenda», «Pleno» o «Comisiones», y el aviso viejo se sigue retirando
+  solo cuando la actividad cambia de tema; al volver a enviar, el tema lo deciden esas mismas reglas.
+
 - **El aviso diario de plazos dice de qué trata cada recibido** (2026-12-03, Edison, por el diputado: «esas
   notificaciones completas y con documentos»). `recibidos_por_vencer` manda ahora el `id` y el ASUNTO entero de cada
   recibido en «agenda.plazos»: sin el asunto el aviso decía qué documento es y quién lo envía, pero no qué pide, y sin

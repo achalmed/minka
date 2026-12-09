@@ -9,6 +9,7 @@
  * fase 10.2b M4): se leen AL USARLOS, porque Qillqa importa esto antes de activar su anfitrión.
  */
 import { PALETA, modo } from '@qillqa/tiqsi'
+import type { CopiaTelegram } from '@qillqa/tiqsi/copias-telegram'
 
 /** Un registro de colores que se lee al usarlo (`COLOR_TIPO.pleno`); lo que no está, `undefined`. */
 function alUsar<K extends string>(claves: readonly K[], valor: (k: K) => string): Record<K, string> {
@@ -181,6 +182,8 @@ export interface EventoAgenda {
   actualizado_en?: string | null
   /** Una solicitud que se puso en el calendario, tenue y con su etiqueta (2026-11-24). */
   puesta_en_calendario?: boolean
+  /** Lo que su aviso tiene en el grupo de Telegram (2026-12-07); ausente: el chat no contestó y no se dice nada. */
+  copias_telegram?: CopiaTelegram[]
   /** Solo en `/api/agenda/por-confirmar`: la fecha ya pasó y lo que ya ocupa esa hora. */
   pasado?: boolean
   choques?: { clave: string; titulo: string; desde: string; hasta: string; gravedad: string; comparten: string[] }[]

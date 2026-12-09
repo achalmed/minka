@@ -3,6 +3,11 @@ semana de representación…) con participantes del equipo o del directorio, rec
 choques de horario, calendario ICS para suscribirse (Google, Outlook, Thunderbird, Super
 Productivity) e importación de ICS con vista previa. Reglas puras en servicios/agenda_reglas.py.
 
+Desde la ficha de una actividad se gobierna lo que dijo en el grupo de Telegram (2026-12-07,
+`/api/agenda/eventos/{eid}/telegram…`): qué copia tiene y en qué tema, quitarla del grupo sin
+tocar la Agenda, y volver a enviar el aviso con los datos de hoy citando el anterior. Lo escribe
+y lo publica el anfitrión por «redaccion.v1»; aquí solo se pide.
+
 El ICS por suscripción (`GET /api/agenda.ics?token=…`) no lleva la sesión (los calendarios
 externos no la mandan): usa una dirección secreta por persona (tabla `agenda_tokens`), de solo
 lectura, que se renueva o revoca desde la Agenda. Con la sesión, `GET /api/agenda/exportar.ics`.
@@ -10,6 +15,7 @@ lectura, que se renueva o revoca desde la Agenda. Con la sesión, `GET /api/agen
 
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 from datetime import date, datetime, time, timedelta
@@ -34,6 +40,8 @@ from minka.config import config
 from minka.db import obtener_sesion_minka
 from minka import tareas as svc
 from minka import tareas_reglas as reglas
+
+log = logging.getLogger("qillqa.agenda")
 
 router = APIRouter(prefix="/api/agenda", tags=["agenda"])
 # Sin prefijo: la dirección que se pega en el calendario es /api/agenda.ics
@@ -325,6 +333,12 @@ async def listar(
         con_choque = ar.claves_en_choque(propuestas, ocs)
         for p in propuestas:
             p["choque"] = p["clave"] in con_choque
+    # ¿De qué actividades sigue el aviso en el grupo de Telegram? (2026-12-07): UNA lectura para toda la vista. Si el
+    # chat no contesta, la clave no viaja y la tarjeta no dice nada de la copia.
+    copias = await _copias_de_eventos([o.get("id") for o in (*ocs, *propuestas)])
+    if copias is not None:
+        for o in (*ocs, *propuestas):
+            o["copias_telegram"] = copias.get(o.get("id"), [])
     # Las ordinarias que no van por la Semana de representación, aparte (se ven y se reactivan), y si la regla rige.
     return {"desde": ini.isoformat(), "hasta": fin.isoformat(), "eventos": ocs, "choques": cruces,
             "propuestas": propuestas, "por_confirmar": await _cuantos_por_confirmar(sesion), "omitidas": omitidas,
@@ -474,14 +488,34 @@ async def verificar(datos: VerificarEntrada, usuario: Usuario = Depends(usuario_
 class PegarEntrada(BaseModel):
     texto: str = Field(min_length=1, max_length=60000)
     vinculos: list[str] = []      # p. ej. ['entrada:12'] cuando se pega desde un recibido
+    # La ficha ABIERTA (2026-12-08): su cuerpo tal como se ve ahora. Con él, el pegado no busca
+    # duplicados ni choques: dice qué cambiaría EN ESTE evento, para volcarlo al formulario.
+    evento: dict | None = None
+
+
+def _en_zona(cuerpo: dict) -> dict:
+    """El cuerpo de la ficha con `inicio` y `fin` en la hora de la entidad: el formulario los manda en
+    UTC (`toISOString`) y lo pegado viene en hora local, así que compararlos tal cual inventaba un
+    cambio de hora en cada pegado."""
+    tz = svc.zona()
+    salida = dict(cuerpo)
+    for k in ("inicio", "fin"):
+        v = salida.get(k)
+        if isinstance(v, str) and v:
+            try:
+                salida[k] = _con_zona(datetime.fromisoformat(v.replace("Z", "+00:00"))).astimezone(tz).isoformat()
+            except ValueError:
+                pass
+    return salida
 
 
 @router.post("/pegar")
 async def pegar(datos: PegarEntrada, usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
     """El resultado del prompt de agenda pegado (bloque `agenda-actividades`) → vista previa
     de cada actividad: el evento listo para `POST /eventos`, el evento parecido que ya está
-    (para vincular en vez de duplicar), los choques, y quién del equipo o del directorio es
-    cada participante. No escribe nada (2026-10-11, servicios/pegado)."""
+    (con su cuerpo de hoy y qué cambiaría, para actualizarlo en vez de duplicarlo), los choques, y
+    quién del equipo o del directorio es cada participante. No escribe nada (2026-10-11,
+    servicios/pegado). Con `evento` (la ficha abierta), dice qué cambiaría en ella (2026-12-08)."""
     svc_pegado = opcional("pegado.v1")
     if svc_pegado is None:
         raise HTTPException(503, "Leer lo pegado no está disponible aquí.")
@@ -520,7 +554,27 @@ async def pegar(datos: PegarEntrada, usuario: Usuario = Depends(usuario_actual),
             "participantes": participantes, "vinculos": list(datos.vinculos),
             "recordatorio_minutos": a.get("recordatorio"),
         }
+        if datos.evento is not None:
+            # Pegando SOBRE la ficha abierta: ni parecidos ni choques; solo qué cambiaría aquí.
+            actividades.append({
+                "n": i, "evento": evento, "existente": None, "choques": [],
+                "cambios": ar.cambios_de_pegado(_en_zona(datos.evento), evento),
+                "participantes_sin_casar": sin_casar, "documento": a.get("documento") or "",
+                "recordatorio_minutos": a.get("recordatorio"),
+                "dudas": {k.split(".", 1)[1]: v for k, v in le.dudas.items() if k.startswith(f"actividades[{i}].")},
+                "estado": "ficha",
+            })
+            continue
         existente = await svc.evento_parecido(sesion, evento["titulo"], inicio, todo_el_dia)
+        if existente:
+            # Volver a pegar la misma actividad ACTUALIZA la que ya está (2026-12-08): se devuelve su
+            # cuerpo de hoy, listo para `PUT /eventos/{id}`, y qué cambiaría con lo que trae el prompt.
+            # La persona marca fila por fila; sin cambios, se queda en vincular, como antes.
+            ya = await sesion.get(EventoAgenda, existente["id"])
+            if ya is not None:
+                actual = (await svc.serializar_eventos(sesion, [ya]))[ya.id]
+                existente["cuerpo"] = ar.cuerpo_de_evento(actual)
+                existente["cambios"] = ar.cambios_de_pegado(actual, evento)
         verificacion = VerificarEntrada(inicio=datetime.fromisoformat(inicio), fin=datetime.fromisoformat(fin) if fin else None,
                                         todo_el_dia=todo_el_dia, tipo=evento["tipo"],
                                         participantes=[ParticipanteEntrada(**p) for p in participantes])
@@ -774,6 +828,129 @@ class ParecidoEntrada(BaseModel):
     inicio: str = ""
     todo_el_dia: bool = False
     excluir_id: int | None = None
+
+
+# --- lo que la actividad dice en el grupo de Telegram (2026-12-07) -----------------------------
+# Edison, el 2026-12-07, después de que un «Delete all from …» de Telegram Desktop borrara todos los mensajes del bot
+# en el grupo: lo que Qillqa manda a Telegram se gobierna desde Qillqa, desde la ficha del registro, y no con botones
+# dentro de los mensajes de Telegram. La ficha de la actividad hace lo mismo que la de la Mesa de Partes y la de un
+# documento, por «redaccion.v1» del anfitrión: ver qué copia tiene y en qué tema, quitarla del grupo (sin tocar nada
+# en la Agenda) y volver a enviar el aviso con los datos de hoy, citando el anterior. Sin anfitrión (o con otra
+# versión), `disponible: False` con su motivo y la ficha deja las acciones apagadas.
+SIN_REDACCION = "El chat no está disponible desde aquí."
+
+
+def _redaccion(*funciones: str):
+    """«redaccion.v1» si ofrece esas funciones; None si el anfitrión no está o es de otra versión."""
+    r = opcional("redaccion.v1")
+    return r if r is not None and all(hasattr(r, f) for f in funciones) else None
+
+
+async def _copias_de_eventos(ids) -> dict[int, list[dict]] | None:
+    """{evento_id: [copia]} de lo que el chat publicó en el grupo, en UNA lectura para toda la vista (2026-12-07).
+
+    Nace del día en que la casilla «Delete all from …» de Telegram Desktop borró todos los mensajes del bot y nadie
+    supo de qué actividades se había ido el aviso. `None` (no `{}`) cuando el chat no puede contestar: entonces la
+    marca no se pinta, porque «no se sabe» no es «no salió»."""
+    claves = {int(i) for i in ids or () if i}
+    if not claves:
+        return {}
+    try:
+        redaccion = _redaccion("copias_telegram")
+    except Exception:  # noqa: BLE001 — sin anfitrión montado (una prueba, la ventana suelta): no se sabe, y ya
+        return None
+    if redaccion is None:
+        return None
+    try:
+        filas = await redaccion.copias_telegram([f"evento:{i}" for i in sorted(claves)])
+    except Exception:  # noqa: BLE001 — la agenda se abre igual, sin la marca
+        log.warning("El chat no respondió por las copias en el grupo de %s actividades.", len(claves), exc_info=True)
+        return None
+    salida: dict[int, list[dict]] = {i: [] for i in claves}
+    for fila in filas or ():
+        clave = str((fila or {}).get("entidad") or "")
+        numero = clave[len("evento:"):] if clave.startswith("evento:") else ""
+        if numero.isdigit() and int(numero) in salida:
+            salida[int(numero)].append(dict(fila))
+    return salida
+
+
+class QuitarCopiaEntrada(BaseModel):
+    mensaje_id: int
+
+
+class ReenviarEntrada(BaseModel):
+    """`tema`: la clave del tema del chat; vacío, el que le dan las reglas según cómo está la actividad (por confirmar
+    o confirmada) y de qué tipo es. `texto`: el aviso ajustado a mano; vacío, el automático."""
+
+    tema: str = Field("", max_length=60)
+    texto: str = Field("", max_length=4000)
+    responde_a_id: int | None = None
+
+
+@router.get("/eventos/{eid}/telegram")
+async def copias_en_telegram(eid: int, usuario: Usuario = Depends(usuario_actual),
+                             sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """Qué dijo esta actividad en el grupo: `copias` (la copia viva en Telegram, con su tema y desde cuándo) y
+    `avisos` (los mensajes del chat sobre ella, para elegir cuál citar al volver a enviarla). Solo lectura."""
+    if await sesion.get(EventoAgenda, eid) is None:
+        raise HTTPException(404, "El evento no existe.")
+    redaccion = _redaccion("copias_telegram", "avisos_de")
+    if redaccion is None:
+        return {"disponible": False, "motivo": SIN_REDACCION, "copias": [], "avisos": []}
+    entidad = f"evento:{eid}"
+    return {"disponible": True, "motivo": "",
+            "copias": list(await redaccion.copias_telegram([entidad])),
+            "avisos": list(await redaccion.avisos_de(entidad))}
+
+
+@router.get("/eventos/{eid}/telegram/vista-previa")
+async def vista_previa_en_telegram(eid: int, usuario: Usuario = Depends(usuario_actual),
+                                   sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """El aviso tal como saldrá al volver a enviarlo, para verlo antes. No escribe nada."""
+    if await sesion.get(EventoAgenda, eid) is None:
+        raise HTTPException(404, "El evento no existe.")
+    redaccion = _redaccion("vista_previa_actividad")
+    if redaccion is None:
+        return {"disponible": False, "texto": ""}
+    try:
+        texto = await redaccion.vista_previa_actividad(eid)
+    except Exception:  # noqa: BLE001 — sin vista previa, la ficha lo dice y no ofrece enviar a ciegas
+        log.warning("No se pudo componer el aviso de la actividad %s.", eid, exc_info=True)
+        return {"disponible": False, "texto": ""}
+    return {"disponible": bool(texto), "texto": texto or ""}
+
+
+@router.post("/eventos/{eid}/telegram/quitar")
+async def quitar_de_telegram(eid: int, datos: QuitarCopiaEntrada, usuario: Usuario = Depends(usuario_actual),
+                             sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """Saca del grupo de Telegram la copia de ese aviso. NO TOCA NADA en la Agenda ni en el chat: la actividad y su
+    mensaje quedan como estaban. → {quitado, motivo}."""
+    _puede_escribir(usuario)
+    if await sesion.get(EventoAgenda, eid) is None:
+        raise HTTPException(404, "El evento no existe.")
+    redaccion = _redaccion("quitar_de_telegram")
+    if redaccion is None:
+        return {"quitado": False, "motivo": SIN_REDACCION}
+    return dict(await redaccion.quitar_de_telegram(datos.mensaje_id))
+
+
+@router.post("/eventos/{eid}/telegram/reenviar")
+async def reenviar_a_telegram(eid: int, datos: ReenviarEntrada, usuario: Usuario = Depends(usuario_actual),
+                              sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """Vuelve a enviar el aviso de la actividad al chat y, por el puente, al grupo: con los datos de HOY (o el texto
+    que se escribió), en el tema que le toca (o el que se eligió) y citando un aviso anterior. No cambia la actividad.
+    → {mensaje_id, canal}."""
+    _puede_escribir(usuario)
+    if await sesion.get(EventoAgenda, eid) is None:
+        raise HTTPException(404, "El evento no existe.")
+    redaccion = _redaccion("reenviar_actividad")
+    if redaccion is None:
+        raise HTTPException(409, SIN_REDACCION)
+    try:
+        return dict(await redaccion.reenviar_actividad(eid, datos.tema, datos.texto, datos.responde_a_id))
+    except LookupError as e:
+        raise HTTPException(409, str(e)) from e
 
 
 @router.post("/parecido")

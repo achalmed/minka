@@ -45,7 +45,10 @@ MANIFIESTO = Manifiesto(
     id="tareas", nombre="Tareas y Agenda", version=VERSION, contrato="^0.1",
     routers=[tareas.router, agenda.router, agenda_cambios.router, agenda.router_ics], prefijos=("/api/tareas", "/api/agenda"),
     necesita=("identidad.v1",), aprovecha=("personas.v1", "pegado.v1", "calendario.v1", "etiquetas.v1", "avisos.v1", "semanas.v1",
-                                              "documentos.v1", "recibidos.v1", "catalogos.v1"),
+                                              "documentos.v1", "recibidos.v1", "catalogos.v1",
+                                              # Gobernar desde la ficha de la actividad lo que salió al grupo de
+                                              # Telegram: ver la copia, quitarla y volver a enviar el aviso (2026-12-07).
+                                              "redaccion.v1"),
     al_arrancar=[_preparar_base], tareas=[_recordatorios, _programacion],
     bandeja=BandejaSQL(SesionMinka, BANDEJA),
     ofrece={"vinculos.v1": minka_contrato.VINCULOS_V1, "tareas.v1": minka_contrato.TAREAS_V1,

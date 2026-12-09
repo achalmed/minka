@@ -3,6 +3,9 @@
  * semana SR, pedido, persona, institución). Busca con el mismo buscador de las citas
  * (`GET /api/referencias/buscar`), así que encuentra lo mismo que «Ley …», «Oficio …» o
  * «@persona» en el editor. Cada vínculo es una chip que lleva a su ficha.
+ *
+ * 2026-12-08: con `alVer`, el oficio o el recibido vinculado se LEE al lado de la ficha (su PDF) en vez de llevarse a
+ * la persona a otro módulo en medio de una edición; lo demás (una persona, una institución) sigue navegando.
  */
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
@@ -13,7 +16,8 @@ import Box from '@mui/material/Box'
 import Typography from '@mui/material/Typography'
 import LinkIcon from '@mui/icons-material/Link'
 import { buscarReferencias } from './apoyo'
-import { NOMBRE_PREFIJO, PREFIJO_REFERENCIA, rutaVinculo } from './calendario'
+import { NOMBRE_PREFIJO, PREFIJO_REFERENCIA, avisaLaBusqueda, notaDeBusqueda, pdfDeVinculo, rutaVinculo, vinculoRetirado } from './calendario'
+import type { ModoBusqueda } from './calendario'
 import type { Vinculo } from './tipos'
 
 interface Resultado {
@@ -22,6 +26,10 @@ interface Resultado {
   etiqueta: string
   detalle: string
   grupo: string
+  /** Cuál de los tres intentos lo halló (qillqasqa, 2026-12-09); falta en anfitriones viejos. */
+  modo?: ModoBusqueda
+  /** Las otras formas con que se buscó: «MINEDU» → «ministerio de educacion». */
+  tambien?: string[]
 }
 
 interface Opcion extends Vinculo {
@@ -29,10 +37,18 @@ interface Opcion extends Vinculo {
   detalle: string
 }
 
-export default function SelectorVinculos({ valor, alCambiar, deshabilitado }: { valor: Vinculo[]; alCambiar: (v: Vinculo[]) => void; deshabilitado?: boolean }) {
+export default function SelectorVinculos({ valor, alCambiar, deshabilitado, alVer }: {
+  valor: Vinculo[]
+  alCambiar: (v: Vinculo[]) => void
+  deshabilitado?: boolean
+  /** Con esto, pulsar un vínculo que sea un archivo lo abre en la columna de al lado. */
+  alVer?: (id: string) => void
+}) {
   const navegar = useNavigate()
   const [texto, setTexto] = useState('')
   const [opciones, setOpciones] = useState<Opcion[]>([])
+  // Cómo le fue a lo buscado: si el servidor tuvo que aflojar o buscar por parecido, se dice bajo el campo.
+  const [nota, setNota] = useState({ texto: '', avisa: false })
   const [cargando, setCargando] = useState(false)
   const turno = useRef(0)
 
@@ -40,6 +56,7 @@ export default function SelectorVinculos({ valor, alCambiar, deshabilitado }: { 
     const q = texto.trim()
     if (q.length < 2) {
       setOpciones([])
+      setNota({ texto: '', avisa: false })
       return
     }
     const mio = ++turno.current
@@ -48,6 +65,7 @@ export default function SelectorVinculos({ valor, alCambiar, deshabilitado }: { 
       buscarReferencias<Resultado>(q, 'tarea')
         .then((r) => {
           if (mio !== turno.current) return
+          setNota({ texto: notaDeBusqueda(r[0], q), avisa: avisaLaBusqueda(r[0]) })
           setOpciones(
             r.filter((x) => PREFIJO_REFERENCIA[x.tipo]).map((x) => ({
               id: `${PREFIJO_REFERENCIA[x.tipo]}:${x.id}`,
@@ -57,7 +75,10 @@ export default function SelectorVinculos({ valor, alCambiar, deshabilitado }: { 
             })),
           )
         })
-        .catch(() => setOpciones([]))
+        .catch(() => {
+          setOpciones([])
+          setNota({ texto: '', avisa: false })
+        })
         .finally(() => mio === turno.current && setCargando(false))
     }, 250)
     return () => window.clearTimeout(t)
@@ -93,6 +114,7 @@ export default function SelectorVinculos({ valor, alCambiar, deshabilitado }: { 
       renderTags={(lista, props) =>
         lista.map((v, i) => {
           const ruta = rutaVinculo(v.id)
+          const leible = alVer && (pdfDeVinculo(v.id) !== null || vinculoRetirado(v.texto) !== '')
           const { key, ...resto } = props({ index: i })
           return (
             <Chip
@@ -102,13 +124,20 @@ export default function SelectorVinculos({ valor, alCambiar, deshabilitado }: { 
               icon={<LinkIcon sx={{ fontSize: '16px !important' }} />}
               label={v.texto}
               title={`${NOMBRE_PREFIJO[v.id.split(':')[0]] ?? ''}: ${v.texto}`}
-              onClick={ruta ? () => navegar(ruta) : undefined}
+              onClick={leible ? () => alVer!(v.id) : ruta ? () => navegar(ruta) : undefined}
             />
           )
         })
       }
       renderInput={(params) => (
-        <TextField {...params} label="Vinculada a" placeholder={valor.length ? '' : 'Documento, proyecto de ley, semana, persona, institución…'} size="small" />
+        <TextField
+          {...params}
+          label="Vinculada a"
+          placeholder={valor.length ? '' : 'Documento, proyecto de ley, semana, persona, institución…'}
+          size="small"
+          helperText={nota.texto || undefined}
+          FormHelperTextProps={nota.avisa ? { sx: { color: 'warning.main' } } : undefined}
+        />
       )}
     />
   )

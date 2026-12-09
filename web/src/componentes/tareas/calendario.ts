@@ -174,12 +174,66 @@ export function rutaVinculo(id: string): string | null {
     case 'evento': return `/agenda?abrir=${n}`
     case 'entrada': return `/recibidos?ver=${n}`
     case 'rend': return `/rendiciones/${n}`
+    case 'hoja': return `/hojas/${n}`   // una hoja del módulo Hojas (tablas vinculadas a un consolidado, 2026-12-07)
     // Las claves que circulaban sin destino (2026-11-12, auditoría de integraciones de Qillqa, pendiente 9).
     case 'pieza': return `/prensa?pieza=${n}`
     case 'norma': return n ? `/inteligencia/norma/${encodeURIComponent(id.slice(6))}` : null
     default: return null
   }
 }
+
+/**
+ * El PDF de un vínculo, para leerlo sin salir de la Agenda (2026-12-08, Edison: «debe haber un visor de
+ * pdf aquí a la derecha para ver los pdfs vinculados de esta agenda»); null si eso no tiene PDF o no es
+ * un archivo que se sirva derecho. Solo lo que es UN archivo: el oficio del despacho y lo recibido por
+ * Mesa de Partes. Un informe de la Semana o un proyecto de ley se compilan y su ruta necesita datos que
+ * la Agenda no tiene: se siguen abriendo en su módulo.
+ */
+export function pdfDeVinculo(id: string): string | null {
+  const [p, n] = id.split(':')
+  if (!n || !/^\d+$/.test(n)) return null
+  switch (p) {
+    case 'doc': return `/api/documentos/${n}/pdf`
+    case 'entrada': return `/api/entradas/${n}/pdf`
+    default: return null
+  }
+}
+
+/**
+ * Lo que un vínculo dice de sí mismo cuando ya no está: el nombre legible lo escribe el dueño del
+ * registro («… (en la papelera)», «… (eliminado)», servicios/etiquetas.py), y es lo único que la Agenda
+ * sabe de él. Sirve para explicarlo en palabras en vez de dejar el visor en «No se pudo abrir el PDF».
+ */
+export function vinculoRetirado(texto: string): 'papelera' | 'eliminado' | '' {
+  if (/\(en la papelera\)\s*$/i.test(texto)) return 'papelera'
+  if (/\(eliminado\)\s*$/i.test(texto)) return 'eliminado'
+  return ''
+}
+
+/**
+ * Cómo halló el buscador de referencias un resultado (qillqasqa, 2026-12-09). «exacta»: cumple CADA término buscado.
+ * «aproximada»: ninguno los cumplía todos y salen los que más. «parecida»: no había nada con esas palabras y esto se
+ * les PARECE («Manrrique» por «Manrique»).
+ */
+export type ModoBusqueda = 'exacta' | 'aproximada' | 'parecida'
+
+/**
+ * La línea que explica cómo le fue a lo buscado, o '' cuando no hay nada que explicar (pura; 2026-12-09, Edison sobre
+ * el campo «Vinculada a»: «igual este buscador no es eficiente, mejoremos su capacidad de búsqueda por favor»). El
+ * servidor dice en cada resultado cómo lo halló y con qué otras formas buscó («MINEDU» → «ministerio de educacion»);
+ * aquí solo se redacta. Exacta y sin formas añadidas, la lista habla sola y no se dice nada.
+ */
+export function notaDeBusqueda(primero: { modo?: ModoBusqueda; tambien?: string[] } | undefined, consulta: string): string {
+  if (!primero?.modo) return ''
+  const mas = primero.tambien?.length ? `También se buscó ${primero.tambien.slice(0, 3).map((x) => `«${x}»`).join(', ')}.` : ''
+  if (primero.modo === 'parecida') return `Nada decía «${consulta.trim()}»: esto se le parece.`
+  if (primero.modo === 'aproximada') return `Ninguno tiene todo lo buscado: primero los que más se acercan. ${mas}`.trim()
+  return mas
+}
+
+/** ¿La nota avisa de algo (no fue exacta) o solo cuenta un dato? Decide su color. Pura. */
+export const avisaLaBusqueda = (primero: { modo?: ModoBusqueda } | undefined): boolean =>
+  primero?.modo === 'aproximada' || primero?.modo === 'parecida'
 
 /** Prefijo del vínculo para un resultado del buscador de referencias (`GET /api/referencias/buscar`). */
 export const PREFIJO_REFERENCIA: Record<string, string> = {

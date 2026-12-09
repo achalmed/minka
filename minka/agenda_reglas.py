@@ -140,6 +140,146 @@ def estado_de_pegado(confirmacion: str | None) -> str:
     return POR_CONFIRMAR if (confirmacion or "").strip() else "confirmado"
 
 
+# --- volver a pegar sobre lo que ya está ----------------------------------------------------
+
+
+# Lo que se compara al volver a pegar, en el orden en que se lee la ficha. La clave de cada fila es
+# la que marca la persona; los campos del cuerpo que toca van en `valores`.
+ETIQUETAS_PEGADO = {
+    "titulo": "Qué",
+    "cuando": "Fecha y hora",
+    "tipo": "Tipo",
+    "lugar": "Lugar",
+    "modalidad": "Modalidad",
+    "enlace": "Enlace",
+    "responsable": "Responsable de organizarlo",
+    "participantes": "Quién va",
+    "descripcion": "Notas",
+}
+
+
+def cuerpo_de_evento(e: dict) -> dict:
+    """El evento ya serializado → el cuerpo con que se vuelve a guardar (`PUT /eventos/{id}`), tal
+    como está hoy. Se reenvía TODO: lo que no viaja se borra."""
+    return {
+        "titulo": e.get("titulo") or "",
+        "descripcion": e.get("descripcion") or "",
+        "tipo": e.get("tipo") or "otro",
+        "estado": e.get("estado") or "confirmado",
+        "inicio": e.get("inicio"),
+        "fin": e.get("fin"),
+        "todo_el_dia": bool(e.get("todo_el_dia")),
+        "lugar": e.get("lugar") or "",
+        "modalidad": e.get("modalidad") or "presencial",
+        "enlace": e.get("enlace") or "",
+        "recurrencia": e.get("recurrencia"),
+        "responsable_id": e.get("responsable_id"),
+        "participantes": [{"usuario_id": p.get("usuario_id"), "persona_id": p.get("persona_id"),
+                           "nombre": p.get("nombre") or "", "rol": p.get("rol") or "acompana",
+                           "confirmado": bool(p.get("confirmado"))}
+                          for p in e.get("participantes") or []],
+        "vinculos": [v["id"] if isinstance(v, dict) else v for v in e.get("vinculos") or []],
+        "version": e.get("version"),
+        "recordatorio_minutos": e.get("recordatorio_minutos"),
+        "recordatorios": e.get("recordatorios"),
+    }
+
+
+def _clave_de_participante(p: dict) -> str:
+    return (f"u:{p.get('usuario_id')}" if p.get("usuario_id")
+            else f"p:{p.get('persona_id')}" if p.get("persona_id")
+            else f"n:{(p.get('nombre') or '').strip().lower()}")
+
+
+def _cuando_en_palabras(inicio: str | None, fin: str | None, todo_el_dia: bool) -> str:
+    """«2026-12-10 10:00–11:00» o «2026-12-10 · todo el día», para leer el antes y el después."""
+    if not inicio:
+        return ""
+    dia, hora = inicio[:10], inicio[11:16]
+    if todo_el_dia:
+        return f"{dia} · todo el día"
+    return f"{dia} {hora}" + (f"–{fin[11:16]}" if fin and len(fin) >= 16 else "")
+
+
+def cambios_de_pegado(actual: dict, propuesto: dict) -> list[dict]:
+    """Qué cambiaría en el evento QUE YA ESTÁ si se aplicara lo que trae el prompt (2026-12-08,
+    Edison: «cuando agendo por segunda vez usando el resultado del prompt, debe actualizarse la
+    información de la agenda existente, o crear nuevo si no había»). Antes, volver a pegar la misma
+    actividad solo la vinculaba: si la citación traía otra hora, otra sala o la lista de quiénes
+    entran, eso se perdía.
+
+    Una fila por cosa que cambia, con el valor de hoy y el propuesto en palabras, los campos del
+    cuerpo que toca y, cuando hay que pensarlo dos veces, el `aviso` que lo dice (una fila con aviso
+    no se marca sola). Lo vacío del prompt NUNCA borra lo que ya está, y el `tipo` y la `modalidad`
+    solo se proponen cuando el prompt dice algo distinto de su valor por omisión (que es lo que
+    pone cuando el documento no lo dice). El ESTADO no se toca: confirmar o descartar es una
+    decisión de la persona, no del texto pegado. Pura."""
+    cambios: list[dict] = []
+
+    def poner(clave: str, ahora: str, sera: str, valores: dict, aviso: str = "", etiqueta: str = "") -> None:
+        cambios.append({"clave": clave, "etiqueta": etiqueta or ETIQUETAS_PEGADO.get(clave, clave),
+                        "ahora": ahora, "propuesto": sera, "valores": valores, "aviso": aviso})
+
+    for clave in ("titulo", "lugar", "enlace"):
+        nuevo = (propuesto.get(clave) or "").strip()
+        viejo = (actual.get(clave) or "").strip()
+        if nuevo and nuevo != viejo:
+            poner(clave, viejo, nuevo, {clave: nuevo})
+
+    # Las NOTAS se AÑADEN, no se reemplazan (2026-12-08): la descripción de una actividad detectada dice de
+    # qué documento salió y qué pedía; el prompt trae lo suyo (quién convoca, cómo se confirma). Pisar una con
+    # otra pierde el rastro, así que la nueva se pega debajo, y solo si no estaba ya: volver a pegar el mismo
+    # texto no repite nada.
+    nota = (propuesto.get("descripcion") or "").strip()
+    vieja = (actual.get("descripcion") or "").strip()
+    if nota and nota not in vieja:
+        poner("descripcion", "", nota, {"descripcion": f"{vieja}\n\n{nota}".strip() if vieja else nota},
+              etiqueta="Notas (se añaden a las de hoy)" if vieja else "Notas")
+
+    ahora_cuando = _cuando_en_palabras(actual.get("inicio"), actual.get("fin"), bool(actual.get("todo_el_dia")))
+    sera_cuando = _cuando_en_palabras(propuesto.get("inicio"), propuesto.get("fin"), bool(propuesto.get("todo_el_dia")))
+    if sera_cuando and sera_cuando != ahora_cuando:
+        # Sin hora de fin en el prompt se conserva lo que dura hoy (una sesión que se mueve de las
+        # 10:00 a las 15:00 sigue durando tres horas); si tampoco la tenía, queda sin fin.
+        fin = propuesto.get("fin")
+        if not fin and actual.get("fin") and actual.get("inicio") and not propuesto.get("todo_el_dia"):
+            try:
+                dura = datetime.fromisoformat(actual["fin"]) - datetime.fromisoformat(actual["inicio"])
+                fin = (datetime.fromisoformat(propuesto["inicio"]) + dura).isoformat()
+            except ValueError:
+                fin = None
+        # Una SERIE se guarda entera: cambiarle la fecha mueve todas sus sesiones, no la de ese día. Se dice y
+        # se deja sin marcar; una fecha suelta de la serie se corrige en su ficha, no desde aquí.
+        aviso = "se repite: cambiar la fecha movería toda la serie" if actual.get("recurrencia") else ""
+        poner("cuando", ahora_cuando, _cuando_en_palabras(propuesto.get("inicio"), fin, bool(propuesto.get("todo_el_dia"))),
+              {"inicio": propuesto.get("inicio"), "fin": fin, "todo_el_dia": bool(propuesto.get("todo_el_dia"))}, aviso)
+
+    for clave, omision, nombres in (("tipo", "otro", TIPOS), ("modalidad", "presencial", MODALIDADES)):
+        nuevo = (propuesto.get(clave) or "").strip()
+        viejo = (actual.get(clave) or "").strip()
+        if nuevo and nuevo != omision and nuevo != viejo:
+            poner(clave, nombres.get(viejo, viejo), nombres.get(nuevo, nuevo), {clave: nuevo})
+
+    if propuesto.get("responsable_id") and propuesto["responsable_id"] != actual.get("responsable_id"):
+        nombre = next((p.get("nombre", "") for p in propuesto.get("participantes") or []
+                       if p.get("usuario_id") == propuesto["responsable_id"]), "")
+        poner("responsable", actual.get("responsable") or "", nombre or f"#{propuesto['responsable_id']}",
+              {"responsable_id": propuesto["responsable_id"]})
+
+    de_hoy = {_clave_de_participante(p) for p in actual.get("participantes") or []}
+    faltan = [p for p in propuesto.get("participantes") or [] if _clave_de_participante(p) not in de_hoy]
+    if faltan:
+        unidos = [{"usuario_id": p.get("usuario_id"), "persona_id": p.get("persona_id"), "nombre": p.get("nombre") or "",
+                   "rol": p.get("rol") or "acompana", "confirmado": bool(p.get("confirmado"))}
+                  for p in list(actual.get("participantes") or []) + faltan]
+        poner("participantes", ", ".join(p.get("nombre", "") for p in actual.get("participantes") or []) or "—",
+              ", ".join(p.get("nombre", "") for p in unidos), {"participantes": unidos})
+
+    orden = list(ETIQUETAS_PEGADO)
+    cambios.sort(key=lambda c: orden.index(c["clave"]) if c["clave"] in orden else len(orden))
+    return cambios
+
+
 # --- recurrencia ---------------------------------------------------------------------------
 
 

@@ -67,6 +67,7 @@ test('texto del plazo', () => {
 test('rutas de los vínculos y recurrencia en palabras', () => {
   assert.equal(rutaVinculo('doc:12'), '/documentos/12')
   assert.equal(rutaVinculo('pl:3'), '/proyectos/3')
+  assert.equal(rutaVinculo('hoja:5'), '/hojas/5')
   // Las que circulaban sin destino (2026-11-12): la pieza de prensa, la norma y la foto con su nombre de la Mediateca.
   assert.equal(rutaVinculo('pieza:7'), '/prensa?pieza=7')
   assert.equal(rutaVinculo('norma:ley_27444'), '/inteligencia/norma/ley_27444')

@@ -14,7 +14,13 @@
  * 2026-11-24: lo por confirmar que se puso en el calendario se decide aquí mismo, como en la lista (Confirmar, Mover,
  * Descartar) o se quita del calendario. Toda tarjeta trae «Estado», con Confirmar y Descartar primero y con color; la
  * confirmada, además, Descartar y Mover.
+ *
+ * 2026-12-08 (Edison, sobre el vínculo a un recibido: «cuando haga clic aquí debe abrir una ventana a la derecha para
+ * ver el pdf»): pulsar un oficio o un recibido vinculado abre su PDF en una columna al lado de la tarjeta, sin salir
+ * de la Agenda; si el archivo ya no está, esa columna explica por qué (VisorVinculos). Lo que no es un archivo sigue
+ * llevando a su módulo.
  */
+import { useEffect, useState } from 'react'
 import Box from '@mui/material/Box'
 import Chip from '@mui/material/Chip'
 import IconButton from '@mui/material/IconButton'
@@ -29,9 +35,11 @@ import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined'
 import Tooltip from '@mui/material/Tooltip'
 import { PALETA, avisar } from '@qillqa/tiqsi'
+import { MarcaCopiaTelegram } from '@qillqa/tiqsi/estilo'
 import { COLOR_TIPO, FONDO_TIPO, NOMBRE_TIPO, type EventoAgenda } from './tipos'
 import { desdeIso, horaDe, textoRecurrencia, tituloDia } from './calendario'
 import TarjetaRapida, { Fila, SX_DESCRIPCION, Vinculados } from './TarjetaRapida'
+import VisorVinculos from './VisorVinculos'
 import { tituloAgenda } from './rotuloAgenda'
 import { copiarFicha, descargarFicha } from './fichaImagen'
 import AccionesSolicitud, { EtiquetaPorConfirmar, LineaChoque, ponerEnCalendario } from './AccionesSolicitud'
@@ -62,6 +70,14 @@ function cuando(e: EventoAgenda): string {
 function lugarYModalidad(e: { lugar?: string | null; modalidad?: string | null }): string {
   return [e.lugar, e.modalidad && e.modalidad !== 'presencial' ? e.modalidad : ''].filter(Boolean).join(' · ')
 }
+/** «07/12, 09:00» para el detalle de la marca de Telegram: la forma breve con que el chat dice las horas. */
+const fechaDeCopia = (iso: string): string => {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const dos = (n: number) => String(n).padStart(2, '0')
+  return `${dos(d.getDate())}/${dos(d.getMonth() + 1)}, ${dos(d.getHours())}:${dos(d.getMinutes())}`
+}
+
 export default function TarjetaEvento({ eventos, clave, alCerrar, alIr, alFormulario, soloLectura = false }: {
   /** Los eventos de la vista (el orden lo pone la tarjeta). */
   eventos: readonly EventoAgenda[]
@@ -76,6 +92,9 @@ export default function TarjetaEvento({ eventos, clave, alCerrar, alIr, alFormul
   const lista = ordenados(eventos)
   const i = clave === null ? -1 : lista.findIndex((x) => claveDe(x) === clave)
   const e = i >= 0 ? lista[i] : null
+  // Qué documento se lee al lado; se cierra al pasar a otra actividad o al cerrar la tarjeta.
+  const [leyendo, setLeyendo] = useState<string | null>(null)
+  useEffect(() => { setLeyendo(null) }, [clave])
   const anterior = i > 0 ? lista[i - 1] : null
   const siguiente = i >= 0 && i < lista.length - 1 ? lista[i + 1] : null
   const color = e ? COLOR_TIPO[e.tipo] ?? PALETA.textoTenue : PALETA.textoTenue
@@ -105,6 +124,9 @@ export default function TarjetaEvento({ eventos, clave, alCerrar, alIr, alFormul
       total={lista.length}
       queEs="Evento"
       alFormulario={() => e && alFormulario(e)}
+      panel={leyendo && e
+        ? <VisorVinculos vinculos={e.vinculos} elegido={leyendo} alElegir={setLeyendo} alCerrar={() => setLeyendo(null)} />
+        : undefined}
       formularioPrincipal={soloLectura}
       acciones={e && (
         <>
@@ -145,7 +167,10 @@ export default function TarjetaEvento({ eventos, clave, alCerrar, alIr, alFormul
             <Fila icono={<PeopleOutlineIcon fontSize="small" />} texto={[e.responsable ? `${e.responsable} (responsable)` : '', ...(e.participantes ?? []).map((p) => p.nombre)].filter(Boolean).join(', ')} />
           )}
           {e.descripcion && <Typography variant="body2" sx={SX_DESCRIPCION}>{e.descripcion}</Typography>}
-          {(e.vinculos?.length ?? 0) > 0 && <Fila icono={<LinkOutlinedIcon fontSize="small" />} texto={<Vinculados vinculos={e.vinculos} />} />}
+          {(e.vinculos?.length ?? 0) > 0 && <Fila icono={<LinkOutlinedIcon fontSize="small" />} texto={<Vinculados vinculos={e.vinculos} alVer={setLeyendo} viendo={leyendo} />} />}
+          {/* ¿Su aviso sigue en el grupo de Telegram? (2026-12-07, tras el borrado en lote desde Telegram Desktop): una
+              línea tenue, sin acciones —quitar y volver a enviar viven en la ficha, donde se decide. */}
+          <MarcaCopiaTelegram copias={e.copias_telegram} fecha={fechaDeCopia} palabras sx={{ fontSize: 12, mt: 0.25 }} />
         </>
       )}
     </TarjetaRapida>

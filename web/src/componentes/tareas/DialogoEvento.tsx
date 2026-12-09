@@ -11,6 +11,10 @@
  * «Qué» crece hacia abajo con el texto, sin guardar saltos.
  * 2026-11-24: en una fecha de una serie, el estado es el de esa fecha (solo ella, o ella y las siguientes); el de la serie
  * entera solo se toca abriéndola sin fecha.
+ * 2026-12-08 (Edison: «aquí falta un botón para copiar y pegar resultado de prompt que permita actualizar la
+ * información de este formulario»): «Desde el prompt» también en un evento que ya existe. Allí no agenda nada: lee el
+ * texto, dice qué cambiaría en esta ficha y vuelca lo marcado al formulario (`PegarEnFicha`); guardar sigue siendo del
+ * botón de siempre.
  */
 import { useEffect, useRef, useState } from 'react'
 import Dialog from '@mui/material/Dialog'
@@ -30,6 +34,7 @@ import FormControlLabel from '@mui/material/FormControlLabel'
 import ToggleButton from '@mui/material/ToggleButton'
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup'
 import LinearProgress from '@mui/material/LinearProgress'
+import Link from '@mui/material/Link'
 import useMediaQuery from '@mui/material/useMediaQuery'
 import { useTheme } from '@mui/material/styles'
 import CloseIcon from '@mui/icons-material/Close'
@@ -37,10 +42,13 @@ import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import EventBusyOutlinedIcon from '@mui/icons-material/EventBusyOutlined'
 import ContentPasteOutlinedIcon from '@mui/icons-material/ContentPasteOutlined'
 import { api, confirmar, PALETA } from '@qillqa/tiqsi'
+import CopiaTelegram from '@qillqa/tiqsi/copia-telegram'
 import { buscarPersonas, sinIntro, sinSaltos, UNA_LINEA_QUE_CRECE } from './apoyo'
 import { avisarCambio, mensajeError, useOpcionesAgenda } from './datos'
 import { DIAS_CORTOS, diaSemana, horaDe, isoDia } from './calendario'
 import SelectorVinculos from './SelectorVinculos'
+import PegarEnFicha from './PegarEnFicha'
+import VisorVinculos, { conPdf } from './VisorVinculos'
 import AvisoParecido, { useParecido } from './AvisoParecido'
 import { lineaAutoria } from './organizar'
 import { ESTADOS_DE_FECHA, estadoDeFecha, type Alcance } from './estadoDeFecha'
@@ -207,6 +215,30 @@ function cuerpo(b: Borrador) {
   }
 }
 
+/** Los campos del CUERPO que aceptó el pegado → el borrador del formulario (2026-12-08). Pura. */
+function conValores(b: Borrador, v: Record<string, unknown>): Borrador {
+  const x = { ...b }
+  if (typeof v.titulo === 'string') x.titulo = v.titulo
+  if (typeof v.descripcion === 'string') x.descripcion = v.descripcion
+  if (typeof v.tipo === 'string') x.tipo = v.tipo
+  if (typeof v.lugar === 'string') x.lugar = v.lugar
+  if (typeof v.modalidad === 'string') x.modalidad = v.modalidad
+  if (typeof v.enlace === 'string') x.enlace = v.enlace
+  if ('todo_el_dia' in v) x.todo_el_dia = Boolean(v.todo_el_dia)
+  if (typeof v.inicio === 'string') {
+    x.fecha = v.inicio.slice(0, 10)
+    x.hora = v.inicio.slice(11, 16)
+  }
+  if ('fin' in v) {
+    const f = typeof v.fin === 'string' ? v.fin : ''
+    x.fecha_fin = f ? f.slice(0, 10) : x.fecha
+    x.hora_fin = f ? f.slice(11, 16) : ''
+  }
+  if ('responsable_id' in v) x.responsable_id = typeof v.responsable_id === 'number' ? v.responsable_id : null
+  if (Array.isArray(v.participantes)) x.participantes = v.participantes as Participante[]
+  return x
+}
+
 interface ChoqueVerificado { clave: string; titulo: string; desde: string; hasta: string; gravedad: string; comparten: string[] }
 
 export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, alCerrar, alPegar, alCrear }: {
@@ -233,6 +265,9 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
   const [personas, setPersonas] = useState<PersonaDir[]>([])
   const [buscaPersona, setBuscaPersona] = useState('')
   const [otroNombre, setOtroNombre] = useState('')
+  const [pegarEnFicha, setPegarEnFicha] = useState(false)
+  // Qué documento vinculado se está leyendo al lado (2026-12-08); se cierra al cambiar de ficha.
+  const [leyendo, setLeyendo] = useState<string | null>(null)
   const turno = useRef(0)
   const soloLectura = op ? !op.puede_escribir : false
   // «Abrir» lo parecido que ya está: la ficha nueva pasa a ser la de ese evento.
@@ -258,6 +293,7 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
     if (!abierto) return
     setError('')
     setChoques([])
+    setLeyendo(null)
     if (idActual) {
       setEvento(null)
       api<EventoAgenda>(`/api/agenda/eventos/${idActual}`).then((e) => { setEvento(e); setB(deEvento(e)) }).catch((e) => setError(mensajeError(e)))
@@ -373,16 +409,20 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
 
   const usuarios = op?.usuarios ?? []
   return (
-    <Dialog open={abierto} onClose={cerrar} maxWidth="md" fullWidth fullScreen={celular} aria-labelledby="titulo-dialogo-evento">
+    <Dialog open={abierto} onClose={cerrar} maxWidth={leyendo && !celular ? 'lg' : 'md'} fullWidth fullScreen={celular} aria-labelledby="titulo-dialogo-evento">
       <DialogTitle component="div" sx={{ display: 'flex', alignItems: 'center', pr: 1 }}>
         <Box component="h2" id="titulo-dialogo-evento" sx={{ flex: 1, m: 0, font: 'inherit' }}>{idActual ? 'Evento' : 'Nuevo evento'}</Box>
-        {!idActual && alPegar && (
-          <Button size="small" startIcon={<ContentPasteOutlinedIcon fontSize="small" />} onClick={alPegar} sx={{ mr: 0.5, color: 'text.secondary', fontWeight: 400 }}>Desde el prompt</Button>
+        {/* Nuevo: el prompt agenda (la otra entrada de «Agendar»). Ya existente: el prompt ACTUALIZA esta ficha. */}
+        {!soloLectura && (idActual ? true : Boolean(alPegar)) && (
+          <Button size="small" startIcon={<ContentPasteOutlinedIcon fontSize="small" />}
+            onClick={() => (idActual ? setPegarEnFicha(true) : alPegar?.())}
+            sx={{ mr: 0.5, color: 'text.secondary', fontWeight: 400 }}>Desde el prompt</Button>
         )}
         <IconButton onClick={cerrar} aria-label="Cerrar"><CloseIcon /></IconButton>
       </DialogTitle>
       {ocupado && <LinearProgress />}
-      <DialogContent dividers sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 2 }}>
+      <DialogContent dividers sx={{ display: 'flex', gap: 2, alignItems: 'flex-start' }}>
+        <Box sx={{ flex: 1, minWidth: 0, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 2 }}>
         {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
         <AvisoParecido p={parecido} alAbrir={(p) => setOtroId(p.id)} />
         {/* Una SOLICITUD (por confirmar, 2026-10-18; o agendada SOLO desde un documento,
@@ -586,8 +626,20 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
             {usuarios.map((u) => <MenuItem key={u.id} value={u.id}>{u.nombre}</MenuItem>)}
           </TextField>
         </Box>
-        <SelectorVinculos valor={b.vinculos} alCambiar={(v) => poner('vinculos', v)} deshabilitado={soloLectura} />
+        <Box sx={{ display: 'grid', gap: 0.5 }}>
+          <SelectorVinculos valor={b.vinculos} alCambiar={(v) => poner('vinculos', v)} deshabilitado={soloLectura} alVer={setLeyendo} />
+          {/* El PDF de lo vinculado, sin salir de la ficha: pulsar el vínculo hace lo mismo. */}
+          {conPdf(b.vinculos).length > 0 && !leyendo && (
+            <Link component="button" type="button" variant="caption" onClick={() => setLeyendo(conPdf(b.vinculos)[0].id)}
+              sx={{ justifySelf: 'start', color: 'text.secondary' }}>
+              Ver el documento vinculado
+            </Link>
+          )}
+        </Box>
         <TextField label="Notas" value={b.descripcion} onChange={(e) => poner('descripcion', e.target.value)} multiline minRows={2} maxRows={8} disabled={soloLectura} placeholder="Agenda de la sesión, qué llevar, punto de encuentro…" />
+        {/* Lo que la actividad dice en el grupo de Telegram, gobernado desde aquí (2026-12-07): el tema y desde
+            cuándo, quitar la copia del grupo (sin tocar la Agenda) y volver a enviar el aviso con los datos de hoy. */}
+        {idActual && <CopiaTelegram base={`/api/agenda/eventos/${idActual}`} que="el aviso de la actividad" puedeEscribir={!soloLectura} />}
         {evento && lineaAutoria(evento) && (
           <Typography
             variant="caption"
@@ -596,6 +648,13 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
           >
             {lineaAutoria(evento)}
           </Typography>
+        )}
+        </Box>
+        {/* La columna del documento: en el escritorio, al lado; en el celular va a pantalla completa (abajo). */}
+        {leyendo && !celular && (
+          <Box sx={{ flex: '1 1 44%', minWidth: 0, position: 'sticky', top: 0, height: 'min(70dvh, 620px)' }}>
+            <VisorVinculos vinculos={b.vinculos} elegido={leyendo} alElegir={setLeyendo} alCerrar={() => setLeyendo(null)} />
+          </Box>
         )}
       </DialogContent>
       <DialogActions sx={{ px: 2, flexWrap: 'wrap', gap: 1 }}>
@@ -615,6 +674,15 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
           </Button>
         )}
       </DialogActions>
+      {/* El prompt sobre la ficha abierta: compara con lo que se ve y vuelca lo marcado; guardar es del botón. */}
+      <PegarEnFicha abierto={pegarEnFicha} cuerpo={cuerpo(b)} alCerrar={() => setPegarEnFicha(false)}
+        alAplicar={(v) => setB((x) => conValores(x, v))} />
+      {/* Celular: no hay «derecha» que valga, el documento ocupa la pantalla y se vuelve a la ficha al cerrarlo. */}
+      <Dialog open={Boolean(leyendo) && celular} onClose={() => setLeyendo(null)} fullScreen>
+        <Box sx={{ height: '100dvh', p: 1, minHeight: 0 }}>
+          <VisorVinculos vinculos={b.vinculos} elegido={leyendo} alElegir={setLeyendo} alCerrar={() => setLeyendo(null)} />
+        </Box>
+      </Dialog>
     </Dialog>
   )
 }
