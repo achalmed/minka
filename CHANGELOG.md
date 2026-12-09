@@ -6,6 +6,12 @@ estado: activo
 
 ## [Unreleased]
 
+- **Buscar una tarea ya no trae las que nada tienen que ver** (2026-12-09, Edison, sobre los buscadores del sistema:
+  «pongo una palabra y muestra documentos que nada tienen que ver»). La búsqueda de tareas comparaba con `strpos`,
+  es decir por FRAGMENTO: «mina» aparecía dentro de «determinación» y «agua», dentro de «paraguas». Ahora cada
+  palabra ha de EMPEZAR una palabra del título o de la descripción (`\\m`, el principio de palabra de PostgreSQL).
+  Sigue siendo prefijo, así que «reun» encuentra «reunión», y un «%» de lo buscado sigue siendo una letra más.
+
 - **«Vinculada a» dice cómo halló lo que muestra** (2026-12-09, Edison, señalando en rojo ese campo del Nuevo
   evento: «igual este buscador no es eficiente, mejoremos su capacidad de búsqueda por favor»). El buscador es el de
   qillqasqa (`GET /api/referencias/buscar`, por «referencias.buscar» del anfitrión) y es allí donde se arregló: cada

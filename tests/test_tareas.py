@@ -196,5 +196,21 @@ def test_busqueda_en_la_base_quita_tildes_y_exige_cada_palabra():
     consulta = select(Tarea.id).where(and_(*condiciones_busqueda("Reunión comisión")))
     compilada = consulta.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
     sql = str(compilada)
-    assert sql.count("strpos(translate(lower(") == 4 and sql.count(" OR ") == 2 and " AND " in sql
-    assert "'reunion'" in sql and "'comision'" in sql and "LIKE" not in sql
+    assert sql.count("translate(lower(") == 4 and sql.count(" OR ") == 2 and " AND " in sql
+    # Cada palabra ha de EMPEZAR una palabra del título o la descripción (2026-12-09): con `strpos`, «mina» salía en
+    # «determinación». `literal_binds` duplica las barras al imprimir; a la base viaja «\mreunion».
+    assert "'\\\\mreunion'" in sql and "'\\\\mcomision'" in sql
+    assert "strpos" not in sql and "LIKE" not in sql
+
+
+def test_la_busqueda_de_tareas_no_halla_una_palabra_dentro_de_otra():
+    """2026-12-09: «mina» no es «determinación», y un «%» de lo buscado sigue siendo una letra más."""
+    from sqlalchemy import and_, select
+    from sqlalchemy.dialects import postgresql
+
+    from minka.acciones import condiciones_busqueda
+    from minka.modelos import Tarea
+
+    sql = str(select(Tarea.id).where(and_(*condiciones_busqueda("100%"))).compile(
+        dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    assert "'\\\\m100\\\\%%'" in sql, "el % va escapado: no es un comodín"

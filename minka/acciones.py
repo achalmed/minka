@@ -18,6 +18,8 @@ que arma `autor` desde su id.
 """
 from __future__ import annotations
 
+import re
+
 from contextlib import contextmanager
 from datetime import datetime, time, timedelta
 from types import SimpleNamespace
@@ -336,11 +338,19 @@ async def listar_tareas(sesion, *, vista: str = "todas", propias_de: int | None 
 
 
 def condiciones_busqueda(q: str | None) -> list:
-    """Sin tildes y palabra por palabra (2026-11-13): «reunion comision» halla «Comisión: reunión». Cada palabra, en el
-    título o en la descripción; todas deben estar, en cualquier orden. `strpos` y no LIKE: un «%» o un «_» de la
-    búsqueda es una letra más."""
-    return [or_(*(func.strpos(func.translate(func.lower(col), reglas.CON_TILDE, reglas.SIN_TILDE), palabra) > 0
-                  for col in (Tarea.titulo, Tarea.descripcion)))
+    r"""Sin tildes y palabra por palabra (2026-11-13): «reunion comision» halla «Comisión: reunión». Cada palabra, en el
+    título o en la descripción; todas deben estar, en cualquier orden.
+
+    Y cada una ha de empezar una PALABRA, no aparecer en medio de otra (2026-12-09, Edison, sobre los buscadores del
+    sistema: «pongo una palabra y muestra documentos que nada tienen que ver»). Con `strpos` —la versión anterior—
+    «mina» salía en «determinación» y «agua» en «paraguas». `\m` es el principio de palabra de PostgreSQL; sigue
+    siendo prefijo, así que «reun» halla «reunión», y lo que no sea letra o número va escapado, para que un «%» o un
+    «_» de la búsqueda siga siendo una letra más."""
+    def empieza_palabra(col, palabra: str):
+        sin = func.translate(func.lower(col), reglas.CON_TILDE, reglas.SIN_TILDE)
+        return sin.op("~")("\\m" + re.sub(r"([^a-z0-9])", r"\\\1", palabra))
+
+    return [or_(*(empieza_palabra(col, palabra) for col in (Tarea.titulo, Tarea.descripcion)))
             for palabra in reglas.terminos_busqueda(q)]
 
 
