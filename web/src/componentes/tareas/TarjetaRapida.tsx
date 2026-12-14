@@ -19,6 +19,7 @@ import ChevronLeftIcon from '@mui/icons-material/ChevronLeft'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
 import CloseIcon from '@mui/icons-material/Close'
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined'
+import VerticalSplitOutlinedIcon from '@mui/icons-material/VerticalSplitOutlined'
 import { Link as RouterLink } from 'react-router'
 import { PALETA } from '@qillqa/tiqsi'
 import { MESES, desdeIso, pdfDeVinculo, rutaVinculo, vinculoRetirado } from './calendario'
@@ -89,8 +90,10 @@ export default function TarjetaRapida({ abierta, identidad, color, fondo, rotulo
       PaperProps={{ sx: { borderRadius: 3, overflow: 'hidden', m: celular ? 1.5 : 4, width: celular ? 'calc(100% - 24px)' : undefined } }}
     >
       {abierta && (
-        <Box sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, alignItems: 'stretch', minWidth: 0 }}>
-        <Box onPointerDown={alBajar} onPointerMove={alMover} onPointerUp={alSoltar} onPointerCancel={() => { toque.current = null; setDx(0) }} sx={{ touchAction: 'pan-y', userSelect: 'none', minWidth: 0, maxWidth: '100%', width: panel ? { xs: '100%', md: 400 } : undefined, flexShrink: 0, overflowX: 'hidden', overflowY: 'auto', transform: dx ? `translateX(${dx * 0.35}px)` : 'none', transition: dx ? 'none' : 'transform .2s ease-out' }}>
+        // La tarjeta nunca es más alta que su ventana (2026-12-13, Edison, en un cuarto de la vista dividida: «no puedo
+        // scrolear aquí»): apilada, se desliza entera; en dos columnas, cada una se desliza por su cuenta.
+        <Box sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, alignItems: 'stretch', minWidth: 0, minHeight: 0, flex: '1 1 auto', overflowY: { xs: 'auto', md: 'hidden' } }}>
+        <Box onPointerDown={alBajar} onPointerMove={alMover} onPointerUp={alSoltar} onPointerCancel={() => { toque.current = null; setDx(0) }} sx={{ touchAction: 'pan-y', userSelect: 'none', minWidth: 0, maxWidth: '100%', width: panel ? { xs: '100%', md: 400 } : undefined, flexShrink: 0, minHeight: 0, overflowX: 'hidden', overflowY: { xs: 'visible', md: 'auto' }, transform: dx ? `translateX(${dx * 0.35}px)` : 'none', transition: dx ? 'none' : 'transform .2s ease-out' }}>
           <Box sx={{ bgcolor: fondo, px: 2, pt: 1.5, pb: 1.25, display: 'flex', alignItems: 'flex-start', gap: 1 }}>
             <Box sx={{ flex: 1, minWidth: 0 }}>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mb: 0.5, flexWrap: 'wrap' }}>
@@ -121,7 +124,7 @@ export default function TarjetaRapida({ abierta, identidad, color, fondo, rotulo
           </Box>
         </Box>
         {panel && (
-          <Box sx={{ flex: 1, minWidth: 0, borderLeft: { md: '1px solid' }, borderTop: { xs: '1px solid', md: 'none' }, borderColor: { xs: 'divider', md: 'divider' }, p: 1.25, height: { xs: '58dvh', md: 'auto' }, minHeight: { md: 420 } }}>
+          <Box sx={{ flex: { xs: '0 0 auto', md: 1 }, minWidth: 0, borderLeft: { md: '1px solid' }, borderTop: { xs: '1px solid', md: 'none' }, borderColor: { xs: 'divider', md: 'divider' }, p: 1.25, height: { xs: '58dvh', md: 'auto' }, overflowY: { md: 'auto' }, minHeight: { md: 'min(420px, calc(100dvh - 64px))' } }}>
             {panel}
           </Box>
         )}
@@ -140,7 +143,39 @@ export function Fila({ icono, texto, fuerte }: { icono: ReactNode; texto: ReactN
   )
 }
 
-/** Lo vinculado, con su enlace; nada si no hay. */
+/** El tono de cada situación: los mismos de la bandeja de documentos y de la Mesa de Partes. Se lee al pintar. */
+export function tonoSituacion(clave: string): string {
+  switch (clave) {
+    case 'observado': return PALETA.observado
+    case 'en_revision': case 'en_atencion': return PALETA.enRevision
+    case 'aprobado': return PALETA.aprobado
+    case 'firmado': return PALETA.firmado
+    case 'enviado': return PALETA.enviado
+    case 'recibido': case 'completo': case 'respondida': return PALETA.exito
+    case 'nueva': return PALETA.aviso
+    default: return PALETA.borrador
+  }
+}
+
+/** El punto de una situación: relleno en su tono; hueco mientras el documento aún no sale (borrador, por firmar). */
+export function PuntoSituacion({ clave, titulo }: { clave: string; titulo?: string }) {
+  const tono = tonoSituacion(clave)
+  return <Box component="span" aria-hidden title={titulo} sx={{ display: 'inline-block', width: 6, height: 6, flexShrink: 0, borderRadius: '50%', bgcolor: clave === 'por_firmar' || clave === 'borrador' ? 'transparent' : tono, boxShadow: `inset 0 0 0 1.5px ${tono}` }} />
+}
+
+/** En qué va un vínculo (2026-12-13): un punto y una palabra en su tono, al borde derecho; lo que falta, en el `title`. */
+export function Situacion({ de }: { de: NonNullable<Vinculo['situacion']> }) {
+  const tono = tonoSituacion(de.clave)
+  return (
+    <Box component="span" title={de.ayuda} aria-label={`Estado: ${de.texto}. ${de.ayuda}`}
+      sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5, flexShrink: 0, whiteSpace: 'nowrap', fontSize: 11, fontWeight: 600, color: tono }}>
+      <PuntoSituacion clave={de.clave} />
+      {de.texto}
+    </Box>
+  )
+}
+
+/** Lo vinculado, con su enlace y, si tiene trámite, en qué va; nada si no hay. */
 export function Vinculados({ vinculos, alVer, viendo }: {
   vinculos: Vinculo[]
   /** Con esto, pulsar un vínculo que sea un archivo lo ABRE AL LADO (2026-12-08) en vez de salir de aquí. */
@@ -148,7 +183,10 @@ export function Vinculados({ vinculos, alVer, viendo }: {
   /** El que se está leyendo en la columna de al lado. */
   viendo?: string | null
 }) {
-  const sx = { height: 'auto', minHeight: 24, fontSize: 12, bgcolor: PALETA.superficieMedia, maxWidth: '100%', '& .MuiChip-label': { whiteSpace: 'normal', overflowWrap: 'anywhere', py: 0.25 } } as const
+  // Con algún estado que mostrar, cada vínculo ocupa el ancho entero: los estados quedan en columna, uno bajo otro.
+  const conEstado = vinculos.some((v) => v.situacion)
+  const sx = { height: 'auto', minHeight: 24, fontSize: 12, bgcolor: PALETA.superficieMedia, maxWidth: '100%', ...(conEstado ? { width: '100%', justifyContent: 'flex-start' } : {}),
+    '& .MuiChip-label': { whiteSpace: 'normal', overflowWrap: 'anywhere', py: 0.25, ...(conEstado ? { display: 'flex', alignItems: 'center', gap: 1, width: '100%' } : {}) } } as const
   return (
     <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
       {vinculos.map((v) => {
@@ -157,11 +195,20 @@ export function Vinculados({ vinculos, alVer, viendo }: {
         // retirado también abre el panel: ahí se explica en palabras por qué ya no hay PDF.
         const leible = alVer && (pdfDeVinculo(v.id) !== null || vinculoRetirado(v.texto) !== '')
         const sxLeyendo = viendo === v.id ? { ...sx, bgcolor: PALETA.superficie, border: '1px solid', borderColor: 'divider' } : sx
+        // «Seguir al lado» (2026-12-13): el documento se abre en su módulo, en el panel de al lado, para continuar su
+        // trámite (firmarlo, enviarlo) sin salir del calendario. Va en el sitio de la equis de la pastilla.
+        const alLado = (r: string | null) => (r && alVer ? {
+          onDelete: () => window.dispatchEvent(new CustomEvent('qillqa:mostrar-relacionado', { detail: { ruta: r, abrir: true } })),
+          deleteIcon: <VerticalSplitOutlinedIcon titleAccess="Abrirlo al lado, en su módulo, para seguir su trámite" sx={{ fontSize: '16px !important' }} />,
+        } : {})
+        const rotulo = conEstado
+          ? <><Box component="span" sx={{ flex: 1, minWidth: 0 }}>{v.texto}</Box>{v.situacion && <Situacion de={v.situacion} />}</>
+          : v.texto
         return leible
-          ? <Chip key={v.id} size="small" clickable label={v.texto} onClick={() => alVer!(v.id)} sx={sxLeyendo} />
+          ? <Chip key={v.id} size="small" clickable label={rotulo} onClick={() => alVer!(v.id)} sx={sxLeyendo} {...alLado(ruta)} />
           : ruta
-            ? <Chip key={v.id} size="small" clickable component={RouterLink} to={ruta} label={v.texto} sx={sx} />
-            : <Chip key={v.id} size="small" label={v.texto} sx={sx} />
+            ? <Chip key={v.id} size="small" clickable component={RouterLink} to={ruta} label={rotulo} sx={sx} />
+            : <Chip key={v.id} size="small" label={rotulo} sx={sx} />
       })}
     </Box>
   )

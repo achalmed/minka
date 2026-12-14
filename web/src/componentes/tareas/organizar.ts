@@ -4,6 +4,7 @@
  * pruebas/organizar.test.ts. La clase (interna o externa) la calcula el servidor
  * (servicios/tareas_reglas.py::clase_tarea); aquí solo se filtra y se agrupa.
  */
+import { enDias } from './plazoTarea.ts'
 import type { Cuadrante, EventoAgenda, Prioridad, Tarea } from './tipos'
 
 export type FiltroClase = 'todas' | 'interna' | 'externa'
@@ -98,23 +99,34 @@ export const estaCerrada = (t: Pick<Tarea, 'estado'>) => t.estado === 'hecha' ||
 export interface Grupo { clave: string; titulo: string; tareas: Tarea[] }
 
 /**
- * «Mis tareas» por grupos: Vencidas, Hoy, Próximas (con fecha), Sin fecha y, al final, las reuniones que ya pasaron.
- * Dentro de cada uno, lo prioritario primero; el orden de llegada del servidor decide lo demás.
+ * La lista por plazo (2026-12-13): Vencidas, Hoy, Próximos 7 días, Después, Sin fecha y, al final, las
+ * reuniones que ya pasaron. Dentro de cada uno, lo prioritario primero; el orden de llegada del servidor decide lo demás.
+ * La usan «Mis tareas» y «Todas».
  */
 export function gruposPendientes(tareas: Tarea[], hoy: string): Grupo[] {
-  const g: Record<string, Tarea[]> = { vencidas: [], hoy: [], proximas: [], sin_fecha: [], pasadas: [] }
+  const g: Record<string, Tarea[]> = { vencidas: [], hoy: [], semana: [], despues: [], sin_fecha: [], pasadas: [] }
+  const semana = enDias(hoy, 7)
   for (const t of tareas) {
     if (estaCerrada(t)) continue
     if (t.pasada && t.vence_fecha && t.vence_fecha < hoy) g.pasadas.push(t)
     else if (t.vencida) g.vencidas.push(t)
     else if (!t.vence_fecha) g.sin_fecha.push(t)
     else if (t.vence_fecha <= hoy) g.hoy.push(t)
-    else g.proximas.push(t)
+    else if (t.vence_fecha <= semana) g.semana.push(t)
+    else g.despues.push(t)
   }
-  const titulos: Record<string, string> = { vencidas: 'Vencidas', hoy: 'Hoy', proximas: 'Próximas', sin_fecha: 'Sin fecha', pasadas: 'Ya pasaron' }
-  // Lo prioritario primero; después lo escrito a mano antes que lo automático (2026-11-09).
+  const titulos: Record<string, string> = { vencidas: 'Vencidas', hoy: 'Hoy', semana: 'Próximos 7 días', despues: 'Después', sin_fecha: 'Sin fecha', pasadas: 'Ya pasaron' }
+  // Lo prioritario primero; después lo escrito a mano antes que lo automático (2026-11-09). Con fecha, lo que vence antes.
   const primero = (xs: Tarea[]) => [...xs].sort((a, b) => Number(esPrioritaria(b)) - Number(esPrioritaria(a)) || Number(esAutomatica(a)) - Number(esAutomatica(b)))
-  return Object.entries(g).filter(([, v]) => v.length).map(([clave, v]) => ({ clave, titulo: titulos[clave], tareas: primero(v) }))
+  const porFecha = (xs: Tarea[]) => [...xs].sort((a, b) => (a.vence_fecha ?? '').localeCompare(b.vence_fecha ?? '') || (a.vence_hora ?? '99').localeCompare(b.vence_hora ?? '99'))
+  const orden: Record<string, (xs: Tarea[]) => Tarea[]> = { semana: porFecha, despues: porFecha, vencidas: (xs) => primero(porFecha(xs)) }
+  return Object.entries(g).filter(([, v]) => v.length).map(([clave, v]) => ({ clave, titulo: titulos[clave], tareas: (orden[clave] ?? primero)(v) }))
+}
+
+/** La línea de contexto bajo el título (2026-12-13): cuántas siguen abiertas, cuántas vencieron y cuántas son de hoy. */
+export function resumenPlazos(tareas: Tarea[], hoy: string): { pendientes: number; vencidas: number; hoy: number } {
+  const abiertas = tareas.filter((t) => !estaCerrada(t))
+  return { pendientes: abiertas.length, vencidas: abiertas.filter((t) => t.vencida).length, hoy: abiertas.filter((t) => !t.vencida && t.vence_fecha === hoy).length }
 }
 
 export type VistaMias = 'pendientes' | 'prioritarias' | 'hechas'

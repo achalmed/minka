@@ -160,6 +160,21 @@ export function textoPlazo(fecha: string | null, hora: string | null, hoy: strin
 }
 
 /** Ruta interna de un vínculo (`doc:12` → /documentos/12). */
+/**
+ * Decir a la plataforma qué hay que ver en los módulos relacionados (2026-12-13): la pantalla de cada vínculo, una por
+ * módulo (la primera). En la vista dividida, el panel que ya está en ese módulo va a ella; fuera de ella no pasa nada.
+ */
+export function mostrarRelacionados(vinculos: readonly { id: string }[] | undefined): void {
+  const vistos = new Set<string>()
+  for (const v of vinculos ?? []) {
+    const ruta = rutaVinculo(v.id)
+    const modulo = ruta?.split(/[?#/]/).filter(Boolean)[0]
+    if (!ruta || !modulo || vistos.has(modulo)) continue
+    vistos.add(modulo)
+    window.dispatchEvent(new CustomEvent('qillqa:mostrar-relacionado', { detail: { ruta } }))
+  }
+}
+
 export function rutaVinculo(id: string): string | null {
   // La Mediateca nombra sus fotos «fototeca:foto:N» (su referencia de Tiqsi): es la misma foto que «foto:N» (2026-11-12).
   const [p, n] = id.startsWith('fototeca:foto:') ? ['foto', id.slice(14)] : id.split(':')
@@ -349,4 +364,34 @@ export function diasEntre(desde: string, hasta: string): string[] {
   const salida: string[] = []
   for (let d = desdeIso(desde); isoDia(d) <= hasta && salida.length < 400; d = sumarDias(d, 1)) salida.push(isoDia(d))
   return salida
+}
+
+/** Cuántas líneas toma un texto en un ancho dado (px), partiendo por palabras como lo hace el navegador; una palabra
+ *  más larga que la línea se parte. `anchoLetra` es el ancho medio de una letra (7 px con 13 px en negrita). Pura. */
+export function lineasDeTexto(texto: string, anchoPx: number, anchoLetra = 7): number {
+  const porLinea = Math.max(4, Math.floor(anchoPx / anchoLetra))
+  let lineas = 0
+  let usado = 0
+  for (const palabra of texto.trim().split(/\s+/).filter(Boolean)) {
+    let n = palabra.length
+    if (usado > 0 && usado + 1 + n <= porLinea) { usado += 1 + n; continue }
+    if (usado > 0 || lineas === 0) lineas += 1
+    while (n > porLinea) { lineas += 1; n -= porLinea }
+    usado = n
+  }
+  return Math.max(1, lineas)
+}
+
+/** Lo que un bloque del calendario necesita para leerse entero: cuánto dura y cuántas líneas de 16 px tiene. */
+export interface BloqueLeible { minutos: number; lineas: number }
+
+/**
+ * El alto de una hora (px) con que todo bloque muestra su texto completo (2026-12-13, Edison: «si no muestra todo no
+ * sirve de nada, y toma tiempo estar abriendo cada tarjeta»). La hora crece hasta que el bloque más apretado cabe, sin
+ * bajar de `base` ni pasar de `tope` (un bloque de un cuarto de hora no estira la semana entera). Pura.
+ */
+export function altoHoraLeible(bloques: readonly BloqueLeible[], base = 48, tope = 168): number {
+  let alto = base
+  for (const b of bloques) alto = Math.max(alto, ((b.lineas * 16 + 12) / Math.max(20, b.minutos)) * 60)
+  return Math.min(tope, Math.ceil(alto / 4) * 4)
 }

@@ -241,6 +241,14 @@ async def _tramites(sesion: AsyncSession, existentes: dict[str, Tarea], document
         clave = f"doc:{d['id']}:{paso}"
         queridas.add(clave)
         if clave in existentes:
+            # A quién se le encargó FIRMARLO manda desde el documento (2026-12-11, Edison: «que el revisor pueda asignar
+            # una persona para que lo firme, y la persona asignada va a tener una tarea»): si el oficio cambió de manos,
+            # su tarea de firma abierta pasa a quien lo tiene. Los otros pasos no se tocan.
+            t = existentes[clave]
+            if paso == "firmar" and d["responsable_id"] and t.estado in reglas.ABIERTOS and t.responsable_id != d["responsable_id"]:
+                t.responsable_id = d["responsable_id"]
+                t.version += 1
+                tocadas += 1
             continue
         verbo, importante = PASO_TRAMITE[paso]
         if paso == "enviado" and d["interno"]:

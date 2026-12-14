@@ -24,6 +24,13 @@
  * 2026-11-24 (Edison: «cuando muestra todo se ve abrumador»): Mis tareas, el Tablero y la Matriz muestran solo los días elegidos (día,
  * tres días, semana, mes o todas), con la barra de fechas de la Agenda (`?dias=…&fecha=…`; la vista elegida se recuerda en el
  * equipo). Una búsqueda o lo vinculado a algo se ve completo.
+ * 2026-12-13 (Edison, con paneles de ejemplo a la vista): la lista se ordena por plazo (Vencidas, Hoy, Próximos 7 días, Después,
+ * Sin fecha), cada grupo con su cuenta y plegable (se recuerda en el equipo); bajo la barra, una línea dice cuántas quedan,
+ * cuántas vencieron y cuántas son de hoy.
+ * 2026-12-13 (el mosaico de Qillqa en cada módulo): la franja de título lleva el nombre de la vista, sus cifras y, a la derecha,
+ * «Nueva tarea» y el buscador; en Mis tareas y Todas, la tarjeta en tinta dice cuántas quedan y las reparte por plazo (cada fila
+ * deja la lista con ese grupo), con Prioritarias y Hechas al lado; cada grupo va en su ficha. En el Tablero y la Matriz, que
+ * ocupan el alto de la ventana, la cifra es una cápsula en la franja y las de la línea de contexto ponen el filtro de plazo.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
@@ -35,20 +42,21 @@ import TextField from '@mui/material/TextField'
 import MenuItem from '@mui/material/MenuItem'
 import InputAdornment from '@mui/material/InputAdornment'
 import Chip from '@mui/material/Chip'
+import Collapse from '@mui/material/Collapse'
+import ButtonBase from '@mui/material/ButtonBase'
 import Divider from '@mui/material/Divider'
-import Tabs from '@mui/material/Tabs'
-import Tab from '@mui/material/Tab'
 import Alert from '@mui/material/Alert'
 import LinearProgress from '@mui/material/LinearProgress'
 import IconButton from '@mui/material/IconButton'
 import CloseIcon from '@mui/icons-material/Close'
 import SearchIcon from '@mui/icons-material/Search'
 import AddIcon from '@mui/icons-material/Add'
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import LibraryAddCheckOutlinedIcon from '@mui/icons-material/LibraryAddCheckOutlined'
 import UploadFileOutlinedIcon from '@mui/icons-material/UploadFileOutlined'
 import PlaylistAddIcon from '@mui/icons-material/PlaylistAdd'
 import ChecklistOutlinedIcon from '@mui/icons-material/ChecklistOutlined'
-import { api, Marco, PALETA, BarraModulo, EstadoVacio, ElegirEntrada, hay, pedirTexto } from '@qillqa/tiqsi'
+import { api, Marco, PALETA, BarraModulo, ElegirEntrada, hay, pedirTexto, Cuenta, entrada, sinMovimiento, FICHA, FranjaTitulo, TarjetaTinta, Tesela, CapsulaCifra, VacioFicha, caben, type ParteContexto } from '@qillqa/tiqsi'
 import { Segmentado } from '@qillqa/tiqsi/estilo'
 import AltaRapida, { AltasEnEspera } from '../componentes/tareas/AltaRapida'
 import FilaTarea from '../componentes/tareas/FilaTarea'
@@ -65,13 +73,13 @@ import DialogoEvento from '../componentes/tareas/DialogoEvento'
 import DialogoPegarTareas from '../componentes/tareas/DialogoPegarTareas'
 import { textoDeMensaje } from '../componentes/tareas/apoyo'
 import { avisarCambio, mensajeError, olvidarOpciones, recordarTareas, useAlCambiar, useLecturaNueva, useOpcionesTareas, usePreferenciasTareas, vinculoDeEntrada, viva } from '../componentes/tareas/datos'
-import { isoDia } from '../componentes/tareas/calendario'
+import { isoDia, tituloDia } from '../componentes/tareas/calendario'
 import NavegarDias from '../componentes/tareas/NavegarDias'
 import { diasDeCerradas, fechaDe, moverFecha, rangoDe, tareasEnDias, tituloDe, type VistaDias } from '../componentes/tareas/rangoDias'
 import OpcionesVista, { useVistaTareas } from '../componentes/tareas/OpcionesVista'
-import { disponer, etiquetasDe, filtrarVista, yaPaso } from '../componentes/tareas/vistaTareas'
+import { disponer, etiquetasDe, filtrarVista, tramoDe, yaPaso, type FiltroPlazo } from '../componentes/tareas/vistaTareas'
 import { tocaDias } from '../componentes/tareas/porConfirmarPorDia'
-import { contarClases, contarProcedencias, esPrioritaria, estaCerrada, filtrarClase, filtrarProcedencia, gruposPendientes, NOMBRE_PROCEDENCIA, ordenColumna, ordenMatriz, resumenMias, separarTramite, tituloCorto, type FiltroProcedencia, type VistaMias } from '../componentes/tareas/organizar'
+import { contarClases, contarProcedencias, esPrioritaria, estaCerrada, filtrarClase, filtrarProcedencia, gruposPendientes, NOMBRE_PROCEDENCIA, ordenColumna, ordenMatriz, resumenMias, resumenPlazos, separarTramite, tituloCorto, type FiltroProcedencia, type VistaMias } from '../componentes/tareas/organizar'
 import type { BorradorTarea } from '../componentes/tareas/DialogoTarea'
 import { CUADRANTES, ESTADOS_TAREA, type EventoAgenda, type Tarea } from '../componentes/tareas/tipos'
 
@@ -79,21 +87,10 @@ type Vista = 'mias' | 'hoy' | 'tablero' | 'matriz' | 'todas' | 'hechas'
 // El nombre de cada opción, igual que en el menú: así el marco no lo repite junto a «Tareas y Agenda» (2026-11-24).
 const TITULO: Record<Vista, string> = { mias: 'Mis tareas', hoy: 'Hoy', tablero: 'Tablero', matriz: 'Matriz', todas: 'Todas', hechas: 'Hechas' }
 
-/** Agrupa la lista como Todoist: vencidas, hoy, próximos 7 días, más adelante, sin fecha. */
-function grupos(tareas: Tarea[]): { titulo: string; tareas: Tarea[] }[] {
-  const hoy = isoDia(new Date())
-  const semana = isoDia(new Date(Date.now() + 7 * 86_400_000))
-  const g: Record<string, Tarea[]> = { Vencidas: [], Hoy: [], 'Próximos 7 días': [], 'Más adelante': [], 'Sin fecha': [], 'Ya pasaron': [], Cerradas: [] }
-  for (const t of tareas) {
-    if (t.estado === 'hecha' || t.estado === 'cancelada') g.Cerradas.push(t)
-    else if (yaPaso(t, hoy)) g['Ya pasaron'].push(t)
-    else if (t.vencida) g.Vencidas.push(t)
-    else if (!t.vence_fecha) g['Sin fecha'].push(t)
-    else if (t.vence_fecha === hoy) g.Hoy.push(t)
-    else if (t.vence_fecha <= semana) g['Próximos 7 días'].push(t)
-    else g['Más adelante'].push(t)
-  }
-  return Object.entries(g).filter(([, v]) => v.length).map(([titulo, v]) => ({ titulo, tareas: v }))
+/** «Todas»: los grupos por plazo de la casa y, al final, lo cerrado. */
+function grupos(tareas: Tarea[]): { clave: string; titulo: string; tareas: Tarea[] }[] {
+  const cerradas = tareas.filter(estaCerrada)
+  return [...gruposPendientes(tareas, isoDia(new Date())), ...(cerradas.length ? [{ clave: 'cerradas', titulo: 'Cerradas', tareas: cerradas }] : [])]
 }
 
 type DiasTareas = VistaDias | 'todas'
@@ -112,20 +109,62 @@ const MIS: Record<VistaMias, string> = { pendientes: 'Pendientes', prioritarias:
 /** «Creadas por mí» en el selector del equipo (2026-11-09): las que la persona ingresó, sea quien sea su responsable. */
 const CREADAS = 'creadas'
 
-/** Un grupo de filas con su título y su cuenta. 2026-10-19 (Edison: «limpio, moderno, minimalista»):
- *  sin caja; el título como rótulo y las filas separadas solo por aire. */
-function GrupoFilas({ titulo, n, alerta, children }: { titulo?: string; n?: number; alerta?: boolean; children: React.ReactNode }) {
+// Los grupos que la persona plegó, por pantalla y clave (`mias:sin_fecha`): se recuerdan en el equipo.
+const CLAVE_PLEGADOS = 'minka_grupos_plegados'
+const plegadosGuardados = (): string[] => {
+  try {
+    const v = JSON.parse(localStorage.getItem(CLAVE_PLEGADOS) ?? '[]')
+    return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+function usePlegado(clave?: string): [boolean, () => void] {
+  const [plegado, setPlegado] = useState(() => Boolean(clave) && plegadosGuardados().includes(clave!))
+  const alternar = () => setPlegado((v) => {
+    if (clave) {
+      try { localStorage.setItem(CLAVE_PLEGADOS, JSON.stringify([...plegadosGuardados().filter((x) => x !== clave), ...(v ? [] : [clave])])) } catch { /* sin almacenamiento: dura lo que la pantalla */ }
+    }
+    return !v
+  })
+  return [plegado, alternar]
+}
+
+/** Un grupo de filas en su ficha (2026-12-13, el mosaico): arriba el título y su cuenta (la de lo vencido, en el color de
+ *  error); con `clave`, la cabecera pliega el grupo (la flecha gira y las filas se recogen; se recuerda en el equipo). */
+function GrupoFilas({ titulo, n, alerta, clave, orden = 0, children }: {
+  titulo?: string; n?: number; alerta?: boolean; clave?: string; orden?: number; children: React.ReactNode
+}) {
+  const [plegado, alternar] = usePlegado(clave)
+  const cabecera = { display: 'flex', width: '100%', alignItems: 'center', justifyContent: 'flex-start', gap: 0.75, minHeight: 44, pl: clave ? 1.25 : 2, pr: 2, textAlign: 'left' } as const
+  const rotulo = (
+    <>
+      <Typography component="h3" sx={{ m: 0, flex: 1, minWidth: 0, fontSize: 14, fontWeight: 600, letterSpacing: '-0.005em' }} noWrap>{titulo}</Typography>
+      <Typography component="span" sx={{ fontSize: 13, fontWeight: 600, fontVariantNumeric: 'tabular-nums', color: alerta ? 'error.main' : 'text.secondary' }}><Cuenta n={n ?? 0} /></Typography>
+    </>
+  )
   return (
-    <Box sx={{ minWidth: 0 }}>
-      {titulo && (
-        <Typography sx={{ mb: 0.25, px: 1, fontSize: 13, fontWeight: 700, letterSpacing: 0.2, color: alerta ? 'error.main' : 'text.primary' }}>
-          {titulo} <Typography component="span" sx={{ fontSize: 13, fontWeight: 400, color: 'text.disabled', ml: 0.25 }}>{n}</Typography>
-        </Typography>
-      )}
-      <Box sx={{ '& > div:last-of-type': { borderBottom: 'none' } }}>{children}</Box>
+    <Box component="section" aria-label={titulo} sx={{ ...FICHA, overflow: 'hidden', ...entrada(orden) }}>
+      {titulo && (clave ? (
+        <ButtonBase onClick={alternar} aria-expanded={!plegado} title={plegado ? 'Mostrar' : 'Recoger'} sx={{ ...cabecera, '&:hover': { bgcolor: 'action.hover' } }}>
+          <ExpandMoreIcon sx={{ fontSize: 20, color: 'text.secondary', transform: plegado ? 'rotate(-90deg)' : 'none', transition: 'transform 180ms', '@media (prefers-reduced-motion: reduce)': { transition: 'none' } }} />
+          {rotulo}
+        </ButtonBase>
+      ) : (
+        <Box sx={cabecera}>{rotulo}</Box>
+      ))}
+      <Collapse in={!plegado} timeout={sinMovimiento() ? 0 : 180} unmountOnExit>
+        <Box sx={{ pb: 0.5, ...(titulo ? {} : { pt: 0.5 }), '& > div:last-of-type': { borderBottom: 'none' } }}>{children}</Box>
+      </Collapse>
     </Box>
   )
 }
+
+/** Las fichas de los grupos, una bajo otra; con `dos`, en dos columnas desde 1200 px (cada ficha entera en su columna). */
+const pila = (dos: boolean) => ({
+  columnCount: { xs: 1, lg: dos ? 2 : 1 }, columnGap: '16px',
+  '& > *': { breakInside: 'avoid', mb: 2 },
+}) as const
 
 export default function Tareas() {
   const [consulta, setConsulta] = useSearchParams()
@@ -356,6 +395,70 @@ export default function Tareas() {
   useEffect(() => { if (tarjeta !== null && !enOrden.some((t) => t.id === tarjeta)) setTarjeta(null) }, [tarjeta, enOrden])
   const vinculoEntidad = entidad ? [{ id: entidad, texto: entidad }] : []
 
+  // --- el mosaico (2026-12-13) ---------------------------------------------------------------------------------------
+  // Mis tareas y Todas: la tarjeta en tinta reparte lo pendiente en los mismos grupos que pinta la lista (los del
+  // trámite, en una sola fila), y cada fila deja la lista con ese grupo: la cifra y las filas de abajo son las mismas.
+  const [grupoElegido, setGrupoElegido] = useState<string | null>(null)
+  useEffect(() => setGrupoElegido(null), [vista, mis])
+  const nAbiertas = useMemo(() => visibles.filter((t) => !estaCerrada(t)).length, [visibles])
+  const desglose = useMemo<{ clave: string; texto: string; n: number }[]>(() => {
+    if (vista === 'mias') {
+      const { propias, tramite } = separarTramite(visibles.filter((t) => !estaCerrada(t)))
+      const delTramite = tramite.reduce((n, g) => n + g.tareas.length, 0)
+      return [...gruposPendientes(propias, hoy).map((g) => ({ clave: g.clave, texto: g.titulo, n: g.tareas.length })), ...(delTramite ? [{ clave: 'tramite', texto: 'Del trámite', n: delTramite }] : [])]
+    }
+    return vista === 'todas' ? agrupadas.filter((g) => g.clave !== 'cerradas').map((g) => ({ clave: g.clave, texto: g.titulo, n: g.tareas.length })) : []
+  }, [vista, visibles, agrupadas, hoy])
+  const nCerradas = vista === 'todas' ? agrupadas.find((g) => g.clave === 'cerradas')?.tareas.length ?? 0 : 0
+  // Un grupo elegido que ya no existe (se marcó hecha su última tarea) deja de filtrar.
+  const grupo = grupoElegido && (desglose.some((d) => d.clave === grupoElegido) || (grupoElegido === 'cerradas' && nCerradas > 0)) ? grupoElegido : null
+  const elegirGrupo = (clave: string) => {
+    if (vista === 'mias' && mis !== 'pendientes') irMis('pendientes')
+    // Tras el cambio de pestaña (que borra el grupo elegido), se pone el nuevo.
+    window.setTimeout(() => setGrupoElegido((g) => (g === clave ? null : clave)), 0)
+  }
+  // Tablero y Matriz: las cifras por plazo de lo abierto, contadas ANTES del filtro de plazo (así no cambian al ponerlo);
+  // tocar una pone ese filtro, y quedan a la vista justo esas tarjetas.
+  const tramos = useMemo(() => {
+    const n: Record<string, number> = { total: 0 }
+    if (!esVista) return n
+    const deDias = rango ? tareasEnDias(tareas, rango, hoy, false) : tareas
+    const sinPlazo = filtrarVista(deDias, { ...vistaTareas, plazo: '' }, hoy, (rango ? rango[1] < hoy : false) || Boolean(q.trim() || entidad))
+    for (const t of filtrarClase(filtrarProcedencia(sinPlazo, procedencia), clase)) {
+      if (estaCerrada(t)) continue
+      const k = tramoDe(t, hoy)
+      n[k] = (n[k] ?? 0) + 1
+      n.total++
+    }
+    return n
+  }, [esVista, rango, tareas, hoy, vistaTareas, q, entidad, procedencia, clase])
+  const ponerPlazo = (plazo: FiltroPlazo) => cambiarVista({ plazo: vistaTareas.plazo === plazo ? '' : plazo })
+  // «Hoy» lee su día dentro del panel: lo que cuenta la franja llega de él.
+  const [delDia, setDelDia] = useState<{ eventos: number; tareas: number; vencidas: number } | null>(null)
+  const resumen = useMemo(() => resumenPlazos(visibles, hoy), [visibles, hoy])
+  const contexto: ParteContexto[] = vista === 'hoy'
+    ? [
+        { n: delDia?.eventos ?? 0, texto: 'actividades', uno: 'actividad' },
+        { n: delDia?.tareas ?? 0, texto: 'tareas', uno: 'tarea' },
+        { n: delDia?.vencidas ?? 0, texto: 'vencidas', uno: 'vencida', alerta: true },
+      ]
+    : vista === 'hechas'
+      ? [{ n: visibles.length, texto: 'cerradas', uno: 'cerrada', siempre: !cargando }]
+      : esVista
+        ? [
+            { n: tramos.vencidas ?? 0, texto: 'vencidas', uno: 'vencida', alerta: true, alPulsar: () => ponerPlazo('vencidas') },
+            { n: tramos.hoy ?? 0, texto: 'para hoy', alPulsar: () => ponerPlazo('hoy') },
+            { n: tramos.proximas ?? 0, texto: 'próximas', uno: 'próxima', alPulsar: () => ponerPlazo('proximas') },
+            { n: tramos.sin_fecha ?? 0, texto: 'sin fecha', alPulsar: () => ponerPlazo('sin_fecha') },
+          ]
+        : [
+            { n: resumen.pendientes, texto: 'pendientes', uno: 'pendiente' },
+            { n: resumen.vencidas, texto: 'vencidas', uno: 'vencida', alerta: true },
+            { n: resumen.hoy, texto: 'para hoy' },
+          ]
+  const vacioContexto = vista === 'hoy' ? (delDia ? 'Nada para hoy' : '') : cargando ? '' : esVista ? (tramos.total ? 'Nada con plazo que apremie' : 'Nada pendiente en estos días') : 'Nada pendiente'
+  const hoyEscrito = tituloDia(new Date())
+
   return (
     <Marco
       modulo="tareas"
@@ -363,89 +466,139 @@ export default function Tareas() {
       fondo={PALETA.fondo}
     >
       <Container maxWidth={vista === 'tablero' || vista === 'matriz' ? 'xl' : 'lg'} sx={{ py: { xs: 2, sm: 3 }, px: { xs: 1.5, sm: 3 } }}>
-        {/* 2026-10-06: el título grande solo con una lista elegida; el de la vista ya está en la barra. */}
-        {lista && (
-          <Typography component="h2" sx={{ fontSize: { xs: 20, sm: 20 }, fontWeight: 600, mb: 1 }}>
-            {lista.nombre}
-          </Typography>
-        )}
-        <BarraModulo
-          alActualizar={() => leer(true)}
-          principal={!soloLectura && vista !== 'hoy' && (
-            <Button ref={refNueva} variant="contained" startIcon={<AddIcon />} onClick={(e) => { setInicialNueva(entidad ? { vinculos: vinculoEntidad } : lista ? { lista_id: lista.id } : {}); setAnclaNueva(e.currentTarget) }}>Nueva tarea</Button>
+        {/* La franja de título (2026-12-13): el nombre de la vista (o de la lista elegida), sus cifras y, a la derecha, la
+            barra de siempre: «Nueva tarea», el buscador, actualizar y «⋮». */}
+        <FranjaTitulo
+          rotulo={lista ? TITULO[vista] : undefined}
+          titulo={lista ? lista.nombre : TITULO[vista]}
+          // La pieza en tinta del Tablero y la Matriz (que ocupan el alto de la ventana): lo pendiente, junto al título; con un
+          // filtro de plazo puesto, tocarla lo quita.
+          tras={esVista && (
+            <CapsulaCifra n={tramos.total} rotulo={tramos.total === 1 ? 'pendiente' : 'pendientes'}
+              alPulsar={vistaTareas.plazo ? () => cambiarVista({ plazo: '' }) : undefined} titulo={vistaTareas.plazo ? 'Quitar el filtro de plazo' : undefined}
+              sx={{ display: 'flex', alignItems: 'baseline', gap: 0.75, px: 1.5, py: 0.5, borderRadius: 999, flexShrink: 0, '& > div:first-of-type': { fontSize: { xs: 18, sm: 20 } }, '& > div:last-of-type': { mt: 0 } }} />
           )}
-          mas={soloLectura ? [] : [
-            { etiqueta: 'Desde una plantilla', icono: <LibraryAddCheckOutlinedIcon fontSize="small" />, alPulsar: () => setPlantilla(true) },
-            { etiqueta: 'Nueva lista', icono: <PlaylistAddIcon fontSize="small" />, alPulsar: () => void nuevaLista() },
-            { etiqueta: 'Importar de Super Productivity', icono: <UploadFileOutlinedIcon fontSize="small" />, alPulsar: () => setImportar(true) },
-          ]}
+          nota={vista === 'hoy' ? `${hoyEscrito.charAt(0).toUpperCase()}${hoyEscrito.slice(1)}` : undefined}
+          contexto={contexto}
+          vacio={vacioContexto}
+          sx={{ mb: 1.5 }}
         >
-          {vista === 'mias' && !buscando && !q && (
-            <IconButton aria-label="Buscar" onClick={() => setBuscando(true)} sx={{ display: { xs: 'inline-flex', sm: 'none' } }}>
-              <SearchIcon />
-            </IconButton>
-          )}
-          {vista !== 'hoy' && (
-            <TextField
-              size="small"
-              placeholder="Buscar"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              inputRef={campoBusqueda}
-              onBlur={() => { if (!q) setBuscando(false) }}
-              InputProps={{
-                startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>,
-                endAdornment: q ? (
-                  <InputAdornment position="end">
-                    <IconButton size="small" edge="end" aria-label="Borrar la búsqueda" onClick={() => { setQ(''); setBuscando(false) }}>
-                      <CloseIcon fontSize="small" />
-                    </IconButton>
-                  </InputAdornment>
-                ) : undefined,
-                sx: { bgcolor: 'background.paper' },
-              }}
-              // En «Mis tareas» del celular el campo aparece al tocar la lupa (o si ya hay una búsqueda).
-              sx={{ width: { xs: '100%', sm: 220 }, display: { xs: vista === 'mias' && !buscando && !q ? 'none' : 'inline-flex', sm: 'inline-flex' } }}
-            />
-          )}
-          {(vista === 'todas' || vista === 'tablero' || vista === 'matriz' || vista === 'hechas') && (
-            <TextField select size="small" value={responsable} onChange={(e) => { const v = String(e.target.value); setResponsable(v === '' ? '' : v === CREADAS ? CREADAS : Number(v)) }} sx={{ minWidth: 170, bgcolor: 'background.paper' }} SelectProps={{ displayEmpty: true }} inputProps={{ 'aria-label': 'Responsable' }}>
-              <MenuItem value="">Todo el equipo</MenuItem>
-              <MenuItem value={CREADAS}>Creadas por mí</MenuItem>
-              <MenuItem value={0}>Sin responsable</MenuItem>
-              <Divider />
-              {op?.usuarios.map((u) => <MenuItem key={u.id} value={u.id}>{u.nombre}</MenuItem>)}
-            </TextField>
-          )}
-          {(op?.listas.filter((l) => !l.archivada).length ?? 0) > 0 && vista !== 'hoy' && vista !== 'mias' && (
-            <TextField
-              select size="small" value={listaId ?? ''} sx={{ minWidth: 150, maxWidth: 260, bgcolor: 'background.paper' }}
-              SelectProps={{ displayEmpty: true }} inputProps={{ 'aria-label': 'Lista' }}
-              onChange={(e) => { const p = new URLSearchParams(consulta); if (e.target.value === '') p.delete('lista'); else p.set('lista', String(e.target.value)); setConsulta(p) }}
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            <BarraModulo
+              mb={0}
+              alActualizar={() => leer(true)}
+              principal={!soloLectura && vista !== 'hoy' && (
+                <Button ref={refNueva} variant="contained" startIcon={<AddIcon />} onClick={(e) => { setInicialNueva(entidad ? { vinculos: vinculoEntidad } : lista ? { lista_id: lista.id } : {}); setAnclaNueva(e.currentTarget) }}>Nueva tarea</Button>
+              )}
+              mas={soloLectura ? [] : [
+                { etiqueta: 'Desde una plantilla', icono: <LibraryAddCheckOutlinedIcon fontSize="small" />, alPulsar: () => setPlantilla(true) },
+                { etiqueta: 'Nueva lista', icono: <PlaylistAddIcon fontSize="small" />, alPulsar: () => void nuevaLista() },
+                { etiqueta: 'Importar de Super Productivity', icono: <UploadFileOutlinedIcon fontSize="small" />, alPulsar: () => setImportar(true) },
+              ]}
             >
-              <MenuItem value="">Todas las listas</MenuItem>
-              {op?.listas.filter((l) => !l.archivada).map((l) => <MenuItem key={l.id} value={l.id}>{l.nombre}</MenuItem>)}
-            </TextField>
-          )}
-          {/* El alta rápida, en la misma barra (2026-11-24): ocupa lo que quede; si no cabe, y en el celular, su propia línea. */}
-          {!soloLectura && vista !== 'hechas' && (
-            <Box sx={{ flex: { xs: '1 1 100%', sm: '1 1 300px' }, minWidth: 0 }}>
-              <AltaRapida listaId={vista === 'hoy' ? null : listaId} vinculos={entidad && vista !== 'hoy' ? [entidad] : []} />
-            </Box>
-          )}
-        </BarraModulo>
+              {vista === 'mias' && !buscando && !q && (
+                <IconButton aria-label="Buscar" onClick={() => setBuscando(true)} sx={{ display: { xs: 'inline-flex', sm: 'none' } }}>
+                  <SearchIcon />
+                </IconButton>
+              )}
+              {vista !== 'hoy' && (
+                <TextField
+                  size="small"
+                  placeholder="Buscar"
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  inputRef={campoBusqueda}
+                  onBlur={() => { if (!q) setBuscando(false) }}
+                  InputProps={{
+                    startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>,
+                    endAdornment: q ? (
+                      <InputAdornment position="end">
+                        <IconButton size="small" edge="end" aria-label="Borrar la búsqueda" onClick={() => { setQ(''); setBuscando(false) }}>
+                          <CloseIcon fontSize="small" />
+                        </IconButton>
+                      </InputAdornment>
+                    ) : undefined,
+                    sx: { bgcolor: 'background.paper', borderRadius: '12px' },
+                  }}
+                  // En «Mis tareas» del celular el campo aparece al tocar la lupa (o si ya hay una búsqueda).
+                  sx={{ width: { xs: '100%', sm: 200 }, display: { xs: vista === 'mias' && !buscando && !q ? 'none' : 'inline-flex', sm: 'inline-flex' } }}
+                />
+              )}
+            </BarraModulo>
+          </Box>
+        </FranjaTitulo>
+        {/* Bajo la franja, más ligera: el alta rápida (ocupa lo que quede) y, donde se mira al equipo, de quién y de qué lista. */}
+        {vista !== 'hoy' && (
+          <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 1.5, '&:empty': { display: 'none' } }}>
+            {!soloLectura && vista !== 'hechas' && (
+              <Box sx={{ flex: { xs: '1 1 100%', sm: '1 1 300px' }, minWidth: 0 }}>
+                <AltaRapida listaId={listaId} vinculos={entidad ? [entidad] : []} />
+              </Box>
+            )}
+            {(vista === 'todas' || vista === 'tablero' || vista === 'matriz' || vista === 'hechas') && (
+              <TextField select size="small" value={responsable} onChange={(e) => { const v = String(e.target.value); setResponsable(v === '' ? '' : v === CREADAS ? CREADAS : Number(v)) }} sx={{ minWidth: 170, bgcolor: 'background.paper' }} SelectProps={{ displayEmpty: true }} inputProps={{ 'aria-label': 'Responsable' }}>
+                <MenuItem value="">Todo el equipo</MenuItem>
+                <MenuItem value={CREADAS}>Creadas por mí</MenuItem>
+                <MenuItem value={0}>Sin responsable</MenuItem>
+                <Divider />
+                {op?.usuarios.map((u) => <MenuItem key={u.id} value={u.id}>{u.nombre}</MenuItem>)}
+              </TextField>
+            )}
+            {(op?.listas.filter((l) => !l.archivada).length ?? 0) > 0 && vista !== 'mias' && (
+              <TextField
+                select size="small" value={listaId ?? ''} sx={{ minWidth: 150, maxWidth: 260, bgcolor: 'background.paper' }}
+                SelectProps={{ displayEmpty: true }} inputProps={{ 'aria-label': 'Lista' }}
+                onChange={(e) => { const p = new URLSearchParams(consulta); if (e.target.value === '') p.delete('lista'); else p.set('lista', String(e.target.value)); setConsulta(p) }}
+              >
+                <MenuItem value="">Todas las listas</MenuItem>
+                {op?.listas.filter((l) => !l.archivada).map((l) => <MenuItem key={l.id} value={l.id}>{l.nombre}</MenuItem>)}
+              </TextField>
+            )}
+          </Box>
+        )}
+        {vista === 'hoy' && !soloLectura && <Box sx={{ mb: 1.5 }}><AltaRapida listaId={null} vinculos={[]} /></Box>}
         {!soloLectura && vista !== 'hechas' && <AltasEnEspera />}
 
         {entidad && <Chip label={`Vinculadas a ${entidad}`} onDelete={() => quitarFiltro('entidad')} sx={{ mb: 1.5 }} />}
 
         {vista === 'hoy' ? (
           <>
-            <PanelHoy alAbrirTarea={(t) => setAbierta(t.id)} alAbrirEvento={(e: EventoAgenda) => setEvento({ id: e.id, ocurrencia: e.ocurrencia })} />
+            <PanelHoy alAbrirTarea={(t) => setAbierta(t.id)} alAbrirEvento={(e: EventoAgenda) => setEvento({ id: e.id, ocurrencia: e.ocurrencia })}
+              alLeer={(h) => setDelDia({ eventos: h.eventos.length, tareas: h.tareas.length, vencidas: h.tareas.filter((t) => t.vencida).length })} />
           </>
         ) : (
           <>
-            {cargando && <LinearProgress sx={{ mb: 1 }} />}
+            {cargando && <LinearProgress sx={{ mb: 1, borderRadius: 2 }} />}
             {error && <Alert severity="error" sx={{ mb: 1.5 }}>{error}</Alert>}
+            {/* LA PIEZA EN TINTA de Mis tareas y de Todas: lo pendiente y su reparto por plazo; cada fila deja la lista con
+                su grupo. Al lado, lo que antes eran pestañas (Prioritarias, Hechas) o lo cerrado de «Todas». */}
+            {(vista === 'mias' || vista === 'todas') && (
+              <Box sx={{ display: 'grid', gap: { xs: 1, md: 1.5 }, mb: 2, alignItems: 'stretch', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', md: vista === 'mias' || nCerradas > 0 ? 'minmax(0, 1fr) minmax(180px, 240px)' : 'minmax(0, 1fr)' } }}>
+                <TarjetaTinta
+                  horizontal
+                  titulo="Pendientes"
+                  nota={cargando && tareas.length === 0 ? 'Leyendo…' : nAbiertas === 0 ? (enOtrosDias > 0 ? 'Nada pendiente en estos días' : 'Nada pendiente') : grupo ? 'Se ve un solo grupo: tóquelo otra vez para verlas todas' : 'Por plazo: cada fila deja la lista con su grupo'}
+                  cifra={nAbiertas}
+                  filas={caben(desglose.map((d) => d.n), nAbiertas) ? desglose.map((d) => ({ texto: d.texto, n: d.n, activa: grupo === d.clave && (vista !== 'mias' || mis === 'pendientes'), alPulsar: () => elegirGrupo(d.clave), titulo: `Ver solo «${d.texto}»` })) : []}
+                  alAbrir={vista === 'mias' && mis !== 'pendientes' ? () => irMis('pendientes') : undefined}
+                  etiquetaAbrir="Ver las pendientes"
+                  sx={{ gridColumn: { xs: '1 / -1', md: 'auto' }, gap: { xs: 1, md: 1.25 }, p: { xs: 2, md: 2.5 } }}
+                />
+                {vista === 'mias' ? (
+                  <Box sx={{ display: { xs: 'contents', md: 'grid' }, gap: 1.5, gridTemplateRows: 'repeat(2, minmax(0, 1fr))' }}>
+                    {(['prioritarias', 'hechas'] as VistaMias[]).map((m, i) => (
+                      <Tesela key={m} etiqueta={MIS[m]} n={cuentaMias[m]} activa={mis === m} orden={i + 1}
+                        nota={m === 'prioritarias' ? 'urgentes o importantes' : 'en estos días'}
+                        titulo={mis === m ? 'Volver a las pendientes' : `Ver las ${MIS[m].toLowerCase()}`}
+                        alPulsar={() => irMis(mis === m ? 'pendientes' : m)} />
+                    ))}
+                  </Box>
+                ) : nCerradas > 0 && (
+                  <Tesela etiqueta="Cerradas" n={nCerradas} activa={grupo === 'cerradas'} orden={1} nota="hechas o canceladas" titulo="Ver solo las cerradas"
+                    alPulsar={() => elegirGrupo('cerradas')} sx={{ gridColumn: { xs: '1 / -1', md: 'auto' } }} />
+                )}
+              </Box>
+            )}
             {conDias && (
               <Box sx={{ display: 'flex', mb: 1.5 }}>
                 <NavegarDias<DiasTareas>
@@ -483,14 +636,6 @@ export default function Tareas() {
                 )}
               </Box>
             )}
-            {vista === 'mias' && (
-              // Pestañas de texto, sin marco (2026-10-19): la elegida lleva la raya; las demás, tenues.
-              <Tabs value={mis} onChange={(_, v) => irMis(v)} aria-label="Mis tareas" variant="fullWidth" sx={{ mb: 1.5, minHeight: 40, maxWidth: { sm: 460 }, '& .MuiTab-root': { minHeight: 40, textTransform: 'none', fontSize: 14, fontWeight: 600, px: 1 } }}>
-                {(Object.keys(MIS) as VistaMias[]).map((m) => (
-                  <Tab key={m} value={m} label={<Box component="span">{MIS[m]} <Box component="span" sx={{ fontWeight: 400, color: m === 'prioritarias' && cuentaMias[m] ? 'primary.main' : 'text.disabled', ml: 0.25 }}>{cuentaMias[m]}</Box></Box>} />
-                ))}
-              </Tabs>
-            )}
             {vista === 'matriz' ? (
               <Matriz tareas={enTablero} vista={vistaTareas} alAbrir={(t) => setTarjeta(t.id)} soloLectura={soloLectura} alCambiarLocal={cambiarLocal} />
             ) : vista === 'tablero' ? (
@@ -504,25 +649,23 @@ export default function Tareas() {
                 alAbrirEvento={(e) => setSolicitud(claveDe(e))}
               />
             ) : vista === 'mias' ? (
-              <MisTareas tareas={visibles} mis={mis} hoy={hoy} cargando={cargando} soloLectura={soloLectura} alAbrir={(id) => setAbierta(id)} hayEnOtrosDias={enOtrosDias > 0} />
+              <MisTareas tareas={visibles} mis={mis} hoy={hoy} cargando={cargando} soloLectura={soloLectura} alAbrir={(id) => setAbierta(id)} hayEnOtrosDias={enOtrosDias > 0} soloGrupo={grupo} />
             ) : !cargando && visibles.length === 0 ? (
               // 2026-10-06: sin la sintaxis de alta: la repite la ayuda de AltaRapida.
-              <EstadoVacio
-                icono={<ChecklistOutlinedIcon />}
-                titulo={vista === 'hechas' ? 'Aún no hay tareas cerradas' : 'Nada pendiente'}
-              />
+              <Box sx={FICHA}>
+                <VacioFicha
+                  icono={<ChecklistOutlinedIcon />}
+                  titulo={vista === 'hechas' ? 'Aún no hay tareas cerradas' : 'Nada pendiente'}
+                  texto={q.trim() ? 'Nada coincide con lo que se busca.' : undefined}
+                />
+              </Box>
             ) : (
-              // `minmax(0,1fr)` + minWidth 0: un vínculo largo (nowrap) no ensancha el grupo más allá del celular.
-              <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 2 }}>
-                {(vista === 'hechas' ? [{ titulo: 'Cerradas', tareas: visibles }] : agrupadas).map((g) => (
-                  <Box key={g.titulo} sx={{ minWidth: 0 }}>
-                    <Typography variant="subtitle2" sx={{ mb: 0.5, color: g.titulo === 'Vencidas' ? 'error.main' : 'text.primary' }}>
-                      {g.titulo} <Typography component="span" variant="caption" color="text.secondary">{g.tareas.length}</Typography>
-                    </Typography>
-                    <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5, bgcolor: 'background.paper', overflow: 'hidden', '& > div:last-of-type': { borderBottom: 'none' } }}>
-                      {g.tareas.map((t) => <FilaTarea key={t.id} t={t} alAbrir={() => setAbierta(t.id)} soloLectura={soloLectura} />)}
-                    </Box>
-                  </Box>
+              // Una ficha por grupo; un vínculo largo (nowrap) no ensancha el grupo más allá del celular (`minWidth: 0` de la ficha).
+              <Box sx={pila(false)}>
+                {(vista === 'hechas' ? [{ clave: 'cerradas', titulo: 'Cerradas', tareas: visibles }] : agrupadas.filter((g) => !grupo || g.clave === grupo)).map((g, i) => (
+                  <GrupoFilas key={g.clave} titulo={g.titulo} n={g.tareas.length} alerta={g.clave === 'vencidas'} clave={vista === 'hechas' || grupo ? undefined : `todas:${g.clave}`} orden={i}>
+                    {g.tareas.map((t, j) => <FilaTarea key={t.id} t={t} orden={j} alAbrir={() => setAbierta(t.id)} soloLectura={soloLectura} />)}
+                  </GrupoFilas>
                 ))}
               </Box>
             )}
@@ -580,7 +723,7 @@ function GrupoTramite({ paso, tareas, soloLectura, alAbrir }: { paso: string; ta
         )
       })}
       {tareas.length > MUESTRA_TRAMITE && (
-        <Box sx={{ px: 1, py: 0.25 }}>
+        <Box sx={{ px: 1.5, py: 0.25 }}>
           <Button size="small" onClick={() => setTodas((v) => !v)} sx={{ textTransform: 'none', px: 0.5, color: 'text.secondary', fontWeight: 400 }}>{todas ? 'Ver menos' : `Ver las ${tareas.length}`}</Button>
         </Box>
       )}
@@ -590,25 +733,33 @@ function GrupoTramite({ paso, tareas, soloLectura, alAbrir }: { paso: string; ta
 
 /** «Mis tareas» (2026-10-18): lo pendiente por cuándo vence, lo prioritario y lo hecho, en filas compactas.
  *  2026-10-19 (Edison: «sigue muy saturado»): lo que crea el trámite de los oficios va aparte, al
- *  final, agrupado por paso y con el título corto; arriba quedan solo las tareas propias. */
-function MisTareas({ tareas, mis, hoy, cargando, soloLectura, alAbrir, hayEnOtrosDias }: {
+ *  final, agrupado por paso y con el título corto; arriba quedan solo las tareas propias.
+ *  2026-12-13: cada grupo en su ficha (dos columnas desde 1200 px); `soloGrupo` deja el que eligió la tarjeta en tinta. */
+function MisTareas({ tareas, mis, hoy, cargando, soloLectura, alAbrir, hayEnOtrosDias, soloGrupo }: {
   tareas: Tarea[]; mis: VistaMias; hoy: string; cargando: boolean; soloLectura: boolean; alAbrir: (id: number) => void
   /** Hay más fuera de los días que se ven: lo vacío lo dice. */
   hayEnOtrosDias: boolean
+  /** La clave del único grupo que se muestra («tramite»: los pasos del trámite); null = todos. */
+  soloGrupo: string | null
 }) {
   const enEstos = hayEnOtrosDias ? ' en estos días' : ''
-  const fila = (t: Tarea) => <FilaTarea key={t.id} t={t} alAbrir={() => alAbrir(t.id)} soloLectura={soloLectura} conResponsable={false} compacta />
+  const fila = (t: Tarea, i: number) => <FilaTarea key={t.id} t={t} orden={i} alAbrir={() => alAbrir(t.id)} soloLectura={soloLectura} conResponsable={false} compacta />
+  const vacio = (titulo: string) => <Box sx={FICHA}><VacioFicha icono={<ChecklistOutlinedIcon />} titulo={titulo} texto={hayEnOtrosDias ? 'Hay más en otros días: elija «Todas» en los días que se ven.' : undefined} /></Box>
   if (mis === 'pendientes') {
-    const { propias, tramite } = separarTramite(tareas.filter((t) => !estaCerrada(t)))
-    const grupos = gruposPendientes(propias, hoy)
-    if (!cargando && grupos.length === 0 && tramite.length === 0) return <EstadoVacio icono={<ChecklistOutlinedIcon />} titulo={`Nada pendiente${enEstos}`} />
+    const separadas = separarTramite(tareas.filter((t) => !estaCerrada(t)))
+    const grupos = gruposPendientes(separadas.propias, hoy).filter((g) => !soloGrupo || g.clave === soloGrupo)
+    const tramite = !soloGrupo || soloGrupo === 'tramite' ? separadas.tramite : []
+    if (!cargando && grupos.length === 0 && tramite.length === 0) return vacio(`Nada pendiente${enEstos}`)
     return (
-      <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 2 }}>
-        {grupos.map((g) => <GrupoFilas key={g.clave} titulo={g.titulo} n={g.tareas.length} alerta={g.clave === 'vencidas'}>{g.tareas.map(fila)}</GrupoFilas>)}
+      <Box>
+        <Box sx={pila(grupos.length > 1)}>
+          {/* Con un solo grupo elegido no se pliega: se eligió para verlo. */}
+          {grupos.map((g, i) => <GrupoFilas key={g.clave} titulo={g.titulo} n={g.tareas.length} alerta={g.clave === 'vencidas'} clave={soloGrupo ? undefined : `mias:${g.clave}`} orden={i}>{g.tareas.map(fila)}</GrupoFilas>)}
+        </Box>
         {tramite.length > 0 && (
           <Box sx={{ minWidth: 0 }}>
-            <Typography sx={{ display: 'block', px: 1, color: 'text.disabled', fontSize: 12, fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.6, mb: 0.75 }}>Trámite de los oficios</Typography>
-            <Box sx={{ display: 'grid', gap: 1.5 }}>
+            <Typography sx={{ display: 'block', px: 1, color: 'text.secondary', fontSize: 12, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.06em', mb: 1 }}>Trámite de los oficios</Typography>
+            <Box sx={pila(tramite.length > 1)}>
               {tramite.map((g) => <GrupoTramite key={g.paso} paso={g.paso} tareas={g.tareas} soloLectura={soloLectura} alAbrir={alAbrir} />)}
             </Box>
           </Box>
@@ -619,8 +770,6 @@ function MisTareas({ tareas, mis, hoy, cargando, soloLectura, alAbrir, hayEnOtro
   const lista = mis === 'prioritarias'
     ? tareas.filter((t) => !estaCerrada(t) && esPrioritaria(t))
     : tareas.filter((t) => t.estado === 'hecha').sort((a, b) => (b.cerrada_en ?? '').localeCompare(a.cerrada_en ?? ''))
-  if (!cargando && lista.length === 0) {
-    return <EstadoVacio icono={<ChecklistOutlinedIcon />} titulo={mis === 'prioritarias' ? `Nada urgente ni importante${enEstos}` : 'Nada cerrado en estos días'} />
-  }
-  return <GrupoFilas>{lista.map(fila)}</GrupoFilas>
+  if (!cargando && lista.length === 0) return vacio(mis === 'prioritarias' ? `Nada urgente ni importante${enEstos}` : 'Nada cerrado en estos días')
+  return <GrupoFilas titulo={MIS[mis]} n={lista.length}>{lista.map(fila)}</GrupoFilas>
 }

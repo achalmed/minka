@@ -6,6 +6,95 @@ estado: activo
 
 ## [Unreleased]
 
+- **Tareas y Agenda, con su composición propia** (2026-12-13, el lenguaje del Inicio de Qillqa). En Mis tareas, la franja
+  lleva el título, cuántas hay pendientes y vencidas y «Nueva tarea»; los pendientes van en una pieza en tinta que los
+  reparte por plazo (cada fila filtra la lista) y prioritarias y hechas, en teselas. En la Agenda, el día de hoy va en
+  tinta al costado, con lo que queda por confirmar debajo. El tablero, la matriz, el calendario y la ficha de la tarea
+  toman las superficies nuevas.
+
+- **La tarjeta de una actividad se desliza en una ventana baja** (2026-12-13, Edison, en un cuarto de la vista dividida:
+  «no puedo scrolear aquí»): la tarjeta ya no pasa del alto de su ventana; sus datos y el documento que se lee al lado
+  se deslizan cada uno por su cuenta (`web/src/componentes/tareas/TarjetaRapida.tsx`).
+- **La tarjeta del calendario cuenta lo que se elija** (2026-12-13, Edison: «las tarjetas pueden tener varios tipos de
+  presentación de información… cuántos documentos faltan enviar o firmar de un evento»). En la barra de la Agenda,
+  «Tarjetas» elige qué dice la línea tenue de cada actividad en día, 3 días y semana: el lugar (lo de siempre), los
+  documentos (un punto por cada uno en su tono y la cuenta: «1 por firmar · 2 por enviar»), lo que falta (confirmar,
+  lugar, enlace, documentos, responsable), las personas o la nota. Se recuerda en el equipo. Con «Documentos» o «Lo que
+  falta» puestos, la Agenda relee sola cada minuto y al volver a ella. En la tarjeta de la actividad, cada documento
+  lleva un botón que lo abre al lado, en su módulo, para seguir su trámite (`web/src/componentes/tareas/tarjetaModo.ts`).
+- **Cada documento vinculado dice en qué va** (2026-12-13, Edison: «agregar el estado de cada documento: firmado,
+  enviado…, de manera elegante y sutil»). En la tarjeta de una actividad o de una tarea, cada oficio o recibido
+  vinculado lleva al borde derecho un punto y una palabra en su tono (Borrador, En revisión, Por firmar, Firmado,
+  Enviado, Recibido, Completo, Observado); al pasar el puntero dice lo que falta. También sale junto al nombre del
+  documento que se lee al lado. Lo dice el dueño de cada cosa (`situaciones_de` de `minka/tareas.py`).
+- **La actividad y la tarea muestran lo que tienen vinculado** (2026-12-13): en la vista dividida, al abrir una
+  actividad o una tarea (su tarjeta o su formulario), el documento, el recibido o el contacto vinculados se ven en el
+  panel de su módulo (`mostrarRelacionados` de `web/src/componentes/tareas/calendario.ts`).
+- **Las tareas se leen por su plazo y el tablero responde al gesto** (2026-12-13). «Mis tareas» y «Todas» agrupan en
+  Vencidas, Hoy, Próximos 7 días, Después y Sin fecha, cada grupo con su cuenta y plegable (lo plegado se recuerda en
+  el equipo); el plazo se lee como en la Mesa de Partes («vence mañana», «venció hace 4 días»), con color solo en lo
+  vencido y lo próximo (`plazoTarea.ts`, función pura con pruebas). Bajo la barra, una línea de contexto: pendientes,
+  vencidas y para hoy. En el Tablero y la Matriz la tarjeta viaja inclinada, deja su hueco, los destinos se marcan y
+  al soltar el aviso ofrece «Deshacer»; marcar hecha dibuja la marca, tacha el título y también se deshace. En la
+  semana de la Agenda, hoy lleva su número en un círculo, la línea de la hora avanza sola, una actividad suspendida,
+  cancelada o realizada lo dice sin abrirla y la leyenda solo nombra los tipos que hay a la vista.
+
+- **El calendario da el espacio a lo agendado** (2026-12-13, Edison: «que las filas y columnas sin agenda sean más
+  cortas»). En semana, tres días y día, una hora en la que nadie tiene nada mide la mitad (24 px) y un día sin
+  actividades ni tareas pesa menos de la mitad del ancho; lo que ceden lo ganan las tarjetas. Arrastrar una tarjeta
+  sigue cayendo en la hora y el día que se ven bajo el puntero.
+- **Zoom del calendario** (2026-12-13, Edison: «opción de zoom solo para calendario, así reducimos el tamaño de letra y
+  elementos»). En la barra de la Agenda, achicar y agrandar (50 % a 125 %; un toque en el número vuelve al 100 %): cambia
+  letra, tarjetas y horas de mes, semana, tres días y día, sin tocar el resto de la pantalla. Se recuerda por separado
+  en lo angosto (un panel de la vista dividida, donde nace al 80 %) y en la ventana entera.
+- **La semana muestra cada tarjeta con todo su texto** (2026-12-13, Edison, con la Agenda en un cuarto de la vista
+  dividida: «si no muestra todo no sirve de nada, y toma tiempo estar abriendo cada tarjeta»). En semana, tres días y
+  día, la hora crece hasta que el bloque más apretado enseña título, hora y lugar completos (de 48 a 168 px por hora,
+  según el ancho de la columna; `altoHoraLeible` y `lineasDeTexto` de `web/src/componentes/tareas/calendario.ts`), y el
+  calendario abre desplazado a la primera actividad. Un carril de menos de 60 px no estira la semana. En «Más» queda
+  «Semana compacta (tarjetas bajas)» para volver a la hora de 48 px; se recuerda en el aparato.
+- **«Deshacer» desde el aviso** (2026-12-13): al cambiar una tarea desde su tarjeta, al cambiar el estado de una
+  actividad (salvo una fecha de una serie) y al mover una actividad arrastrándola, el aviso de abajo trae «Deshacer»,
+  que la devuelve a como estaba.
+- **Por confirmar: el botón de ocultar es el común de Tiqsi** (2026-12-13), el mismo de todos los módulos
+  (`web/src/componentes/tareas/PorConfirmar.tsx`).
+
+- **Notas adhesivas en la actividad** (2026-12-13). La ventana de una actividad de la Agenda muestra los apuntes pegados
+  a ella, de cada quien o compartidos, fuera de la descripción. Es la pieza común de Tiqsi (`@qillqa/tiqsi/adhesivas`)
+  y las guarda el anfitrión (`DialogoEvento.tsx`). La tarea no las lleva: ya tiene sus comentarios.
+
+- **La respuesta que concede una reunión la confirma, no propone otra** (2026-12-11, Edison: «no es solicitud, es reunión
+  confirmada a nuestro documento»). Cuando el recibido contesta un documento del despacho (`responde_a`: «doc:N»), la
+  Agenda reconoce la actividad que ese documento dejó por confirmar por su vínculo, aunque el título no se parezca y
+  aunque esté reservada (`agenda_cambios.coincidencias`, `candidatas`). Si además la concede (`confirma`), la pasa a
+  confirmada con la nota «Confirmada por la entidad con…» y sale un solo aviso, el de la actividad confirmada. Una
+  reservada se confirma y sigue reservada: no se anuncia hasta publicarla. Se deshace con «Estado → por confirmar».
+  Lo detectado en un documento que nombra la Semana de representación nace con ese tipo (`agenda_detectada.tipo_de`).
+- **La tarea de firma sigue a quien se le encargó firmar** (2026-12-11): si el oficio aprobado cambia de manos, su tarea
+  automática «Firmar y subir el firmado de…» abierta pasa a esa persona (`tareas_automaticas._tramites`). Antes se
+  quedaba con quien la tuvo al crearse. Se sigue cerrando sola cuando se sube el firmado.
+- **«Por confirmar» se oculta y se filtra por si está en el calendario** (2026-12-11, Edison: «opción para ocultar esto y
+  un filtro para mostrar solo las que están en el calendario y solo las que no»). Junto al calendario, la flecha del
+  encabezado recoge la lista y el calendario toma todo el ancho; queda la línea «N por confirmar», que la devuelve (se
+  recuerda). En «Filtrar», **En el calendario**: solo las que están o solo las que no; rige también lo tenue del
+  calendario (`filtrosPorConfirmar.ts`, `PorConfirmar.tsx`, `paginas/Agenda.tsx`).
+- **«Por confirmar» volvía a dar error** (2026-12-10). Al filtrar la agenda por quien mira, `verificar` pasó a leer
+  `usuario.id`, pero esa función es un endpoint que además se llama por DENTRO (para contar los choques de cada
+  solicitud) y ahí sus dependencias llegan en `None`: toda la lista respondía 500. Ahora el visor viaja hasta el
+  cálculo de choques, de modo que las actividades reservadas de uno le ocupan la hora y las de otros no.
+
+- **Una actividad se puede reservar hasta que su dueño la publique** (2026-12-09, Edison: «que las agendas solo las
+  vea yo y que no mandes mensajes a Telegram hasta que yo active a público, y ahí recién mande mensaje a Telegram»).
+  `agenda_eventos.privado`: mientras está en alto, la actividad solo la ven quien la creó y su responsable, no entra
+  en el ICS ni en lo que Minka le entrega a Qillqa, no recuerda, y ningún cambio suyo (crearla, confirmarla,
+  reprogramarla, cancelarla) sale al chat ni al grupo de Telegram. Publicarla con `PUT /api/agenda/eventos/{id}/privado`
+  la anuncia por primera vez, como si se acabara de crear; volver a reservarla no retira el aviso que ya salió.
+  Reservar y publicar corresponde a su autor o a su responsable. En la ficha: el interruptor al crearla, el aviso con
+  «Publicar» mientras lo esté y «Reservar» en el pie cuando ya está publicada; en la tarjeta, la etiqueta «Reservada».
+  Reservada tampoco propaga: la tarjeta que ya tuviera en el grupo de Telegram se queda como estaba, y se pone al
+  día al publicarla. Se vio en producción el mismo día: mover una reservada no mandaba aviso nuevo, pero sí editaba
+  la leyenda de su tarjeta, así que el grupo veía el cambio igual.
+
 - **Buscar una tarea ya no trae las que nada tienen que ver** (2026-12-09, Edison, sobre los buscadores del sistema:
   «pongo una palabra y muestra documentos que nada tienen que ver»). La búsqueda de tareas comparaba con `strpos`,
   es decir por FRAGMENTO: «mina» aparecía dentro de «determinación» y «agua», dentro de «paraguas». Ahora cada

@@ -53,6 +53,10 @@ class Sesion:
     async def commit(self):
         self.commits += 1
 
+    async def refresh(self, _obj):
+        """El commit expira los objetos: quien arma una ficha después tiene que refrescar (2026-12-09)."""
+        self.refrescos = getattr(self, "refrescos", 0) + 1
+
     def salidas(self, tipo=None):
         return [x for x in self.agregados if isinstance(x, SalidaMinka) and (tipo is None or x.tipo == tipo)]
 

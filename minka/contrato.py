@@ -231,8 +231,8 @@ async def por_confirmar() -> list[dict]:
     from minka.db import SesionMinka
 
     async with SesionMinka() as sesion:
-        filas = (await sesion.execute(select(EventoAgenda).where(EventoAgenda.estado == ar.POR_CONFIRMAR)
-                                      .order_by(EventoAgenda.inicio))).scalars().all()
+        filas = (await sesion.execute(select(EventoAgenda).where(EventoAgenda.estado == ar.POR_CONFIRMAR,
+                                      EventoAgenda.privado.is_(False)).order_by(EventoAgenda.inicio))).scalars().all()
     return [{"id": e.id, "titulo": e.titulo, "tipo_nombre": ar.TIPOS.get(e.tipo, e.tipo), "inicio": e.inicio.isoformat(),
              "lugar": e.lugar} for e in filas]
 
@@ -297,7 +297,7 @@ async def reunion_parecida(reunion: str) -> dict | None:
         ahora = datetime.now(svc.zona())
         filas = (await sesion.execute(select(EventoAgenda).where(
             EventoAgenda.inicio >= ahora - timedelta(days=90), EventoAgenda.inicio <= ahora + timedelta(days=90),
-            EventoAgenda.estado != "cancelado"))).scalars().all()
+            EventoAgenda.estado != "cancelado", EventoAgenda.privado.is_(False)))).scalars().all()
     mejor, puntaje = None, 0.0
     for e in filas:
         p = reglas.parecido(titulo, e.titulo, False)

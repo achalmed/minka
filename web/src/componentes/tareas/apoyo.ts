@@ -29,7 +29,8 @@ export const nombreDePila = (nombre: string): string => nombre.trim().split(/\s+
 export const SE_GUARDARA = 'Se guardará cuando vuelva la conexión.'
 
 /** Aviso breve abajo, unos segundos (lo pinta el anfitrión; sin él, nada). */
-export const avisoBreve = (texto: string): void => servicio<(t: string) => void>('avisos.breve')?.(texto)
+export const avisoBreve = (texto: string, accion?: { etiqueta: string; alHacer: () => void }): void =>
+  servicio<(t: string, a?: { etiqueta: string; alHacer: () => void }) => void>('avisos.breve')?.(texto, accion)
 
 export type TipoCambio = 'comentario' | 'tarea'
 /** Lo escrito sin servidor que espera para enviarse (la cola del anfitrión). */

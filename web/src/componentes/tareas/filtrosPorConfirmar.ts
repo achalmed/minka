@@ -13,9 +13,12 @@ export interface Filtrable {
   origen_solicitud_nombre?: string
   remitente?: string
   choques?: unknown[]
+  puesta_en_calendario?: boolean
 }
 
 export type Choque = '' | 'con' | 'sin'
+/** Si ya se puso en el calendario como «por confirmar» (2026-12-11): 'en' = solo las puestas; 'fuera' = solo las que no. */
+export type EnCalendario = '' | 'en' | 'fuera'
 
 export interface Filtros {
   origen: string
@@ -25,9 +28,10 @@ export interface Filtros {
   desde: string
   hasta: string
   choque: Choque
+  calendario: EnCalendario
 }
 
-export const SIN_FILTROS: Filtros = { origen: '', remitente: '', tipo: '', desde: '', hasta: '', choque: '' }
+export const SIN_FILTROS: Filtros = { origen: '', remitente: '', tipo: '', desde: '', hasta: '', choque: '', calendario: '' }
 
 /** Los orígenes en el orden de la lista (los mismos de `agenda_reglas.ORIGENES_SOLICITUD`). */
 export const ORIGENES: { id: string; nombre: string }[] = [
@@ -55,6 +59,8 @@ export function pasa(e: Filtrable, f: Filtros): boolean {
   const choca = (e.choques?.length ?? 0) > 0
   if (f.choque === 'con' && !choca) return false
   if (f.choque === 'sin' && choca) return false
+  if (f.calendario === 'en' && !e.puesta_en_calendario) return false
+  if (f.calendario === 'fuera' && e.puesta_en_calendario) return false
   return true
 }
 
@@ -96,5 +102,6 @@ export function pastillas(f: Filtros, nombresTipo: Record<string, string>): { cl
   if (f.desde) salida.push({ clave: 'desde', texto: `Desde el ${fechaCorta(f.desde)}` })
   if (f.hasta) salida.push({ clave: 'hasta', texto: `Hasta el ${fechaCorta(f.hasta)}` })
   if (f.choque) salida.push({ clave: 'choque', texto: f.choque === 'con' ? 'Chocan con otra actividad' : 'Sin choques' })
+  if (f.calendario) salida.push({ clave: 'calendario', texto: f.calendario === 'en' ? 'En el calendario' : 'Fuera del calendario' })
   return salida
 }

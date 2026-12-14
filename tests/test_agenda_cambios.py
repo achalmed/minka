@@ -15,11 +15,11 @@ TZ = ZoneInfo("America/Lima")
 
 
 def _c(eid, titulo, inicio, tipo="comision", estado="confirmado", ocurrencia=None, serie_id=None, lugar="", fin=None,
-       todo=False, temas=None, externo=""):
+       todo=False, temas=None, externo="", vinculos=(), privado=False):
     i = datetime.fromisoformat(inicio).replace(tzinfo=TZ)
     f = datetime.fromisoformat(fin).replace(tzinfo=TZ) if fin else None
     return ac.Candidata(eid, titulo, tipo, estado, i, f, todo, lugar, "", ocurrencia=ocurrencia, serie_id=serie_id,
-                        temas=temas or [], externo_id=externo)
+                        temas=temas or [], externo_id=externo, vinculos=tuple(vinculos), privado=privado)
 
 
 # --- el cambio ------------------------------------------------------------------------------------------------------
@@ -203,3 +203,52 @@ def test_la_descripcion_con_los_temas_que_lee_ocurrencias():
     assert temas == ["Dictamen del PL 1234/2025", "Informes"]
     assert "Convoca: Comisión de Trabajo" in notas and "Agenda ampliada." in notas
     assert ac.descripcion_con("Convoca: X", {"nota": "Suspendida."}, oc.partes) == "Convoca: X\n\nSuspendida."
+
+
+# --- la respuesta a un documento nuestro (2026-12-11) ----------------------------------------------------------------
+
+_RESPUESTA = {"titulo": "Reunión de trabajo solicitada por el despacho (Oficio N° 0282-2026-2027)", "tipo": "externa",
+              "inicio": "2026-12-14 11:00", "lugar": "Despacho de la Dirección de la UGEL", "convoca": "UGEL",
+              "responde_a": "doc:602", "confirma": True, "documento": "Oficio N° 002729-2026"}
+
+
+def test_a_que_documento_nuestro_responde_y_si_lo_confirma():
+    assert ac.responde_a_de({"responde_a": "doc:602"}) == "doc:602" and ac.responde_a_de({"responde_a": " DOC:7 "}) == "doc:7"
+    assert ac.responde_a_de({}) == "" and ac.responde_a_de({"responde_a": "entrada:7"}) == "" and ac.responde_a_de({"responde_a": "doc:x"}) == ""
+    assert ac.confirma_de(_RESPUESTA)
+    assert not ac.confirma_de({**_RESPUESTA, "responde_a": ""})          # no contesta nada nuestro: nadie concedió nada
+    assert not ac.confirma_de({**_RESPUESTA, "confirma": False})
+    assert not ac.confirma_de({**_RESPUESTA, "cambio": "cancelacion"})  # la respuesta que cancela no confirma
+
+
+def test_la_respuesta_a_nuestro_oficio_es_la_actividad_vinculada_a_el_aunque_se_llame_distinto():
+    """El caso real: parecido 0,34 entre los títulos; sin el vínculo se daba por nueva y se duplicaba."""
+    la_del_oficio = _c(254, "Reunión con la UGEL", "2026-12-14T11:00", tipo="semana_representacion", estado="propuesto",
+                       fin="2026-12-14T12:00", lugar="UGEL", vinculos=["doc:602"], privado=True)
+    otra = _c(260, "Entrevista en radio", "2026-12-14T08:00", tipo="medio")
+    assert ac.coincidencias([la_del_oficio, otra], {**_RESPUESTA, "responde_a": ""}, TZ)[0] == "ninguna"
+    veredicto, lista = ac.coincidencias([la_del_oficio, otra], _RESPUESTA, TZ)
+    assert veredicto == "una" and lista[0].evento_id == 254
+    # Otro día no es esa; y la vinculada a OTRO documento, tampoco.
+    assert ac.coincidencias([_c(254, "Reunión con la UGEL", "2026-12-15T11:00", vinculos=["doc:602"])], _RESPUESTA, TZ)[0] == "ninguna"
+    assert ac.coincidencias([_c(254, "Reunión con la UGEL", "2026-12-14T11:00", vinculos=["doc:9"])], _RESPUESTA, TZ)[0] == "ninguna"
+
+
+def test_lo_reservado_solo_entra_por_la_respuesta_a_su_documento():
+    reservada = _c(254, "Reunión de trabajo solicitada por el despacho", "2026-12-14T11:00", tipo="externa", privado=True)
+    assert ac.coincidencias([reservada], {**_RESPUESTA, "responde_a": "", "confirma": False}, TZ)[0] == "ninguna"
+
+
+def test_la_respuesta_que_concede_deja_confirmado_lo_que_estaba_por_confirmar():
+    c = _c(254, "Reunión con la UGEL", "2026-12-14T11:00", tipo="semana_representacion", estado="propuesto",
+           fin="2026-12-14T12:00", lugar="UGEL", vinculos=["doc:602"], privado=True)
+    cambios = ac.cambios_para(c, _RESPUESTA, TZ)
+    assert cambios == {"estado": "confirmado", "lugar": "Despacho de la Dirección de la UGEL",
+                       "nota": "Confirmada por la entidad con Oficio N° 002729-2026."}
+    assert ac.resumen_de(c, cambios, TZ) == ["Estado: por confirmar → confirmado", "Lugar: Despacho de la Dirección de la UGEL",
+                                             "Está reservada: no se anuncia hasta publicarla"]
+    # Sin `confirma` (acusa recibo, pide datos) no se confirma nada; y lo ya confirmado no cambia de estado.
+    assert "estado" not in ac.cambios_para(c, {**_RESPUESTA, "confirma": False}, TZ)
+    ya = _c(254, "Reunión con la UGEL", "2026-12-14T11:00", estado="confirmado", lugar="Despacho de la Dirección de la UGEL",
+            vinculos=["doc:602"])
+    assert ac.cambios_para(ya, _RESPUESTA, TZ) == {}

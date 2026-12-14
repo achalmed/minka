@@ -22,11 +22,11 @@ import Box from '@mui/material/Box'
 import Typography from '@mui/material/Typography'
 import useMediaQuery from '@mui/material/useMediaQuery'
 import { useTheme } from '@mui/material/styles'
-import { api, PALETA, avisar, Desplazable, useAltoHastaAbajo } from '@qillqa/tiqsi'
+import { api, PALETA, avisar, Cuenta, Desplazable, useAltoHastaAbajo } from '@qillqa/tiqsi'
 import { avisarCambio, mensajeError } from './datos'
-import { usePunteroFino } from './apoyo'
+import { avisoBreve, usePunteroFino } from './apoyo'
 import FichaTarea from './FichaTarea'
-import { colorCuadrante } from './coloresTarea'
+import { colorCuadrante, nombreCuadrante } from './coloresTarea'
 import { cambioPara, ordenMatriz } from './organizar'
 import { isoDia } from './calendario'
 import { RotuloGrupo } from './OpcionesVista'
@@ -42,6 +42,9 @@ export default function Matriz({ tareas, vista, alAbrir, soloLectura, alCambiarL
   alCambiarLocal: (id: number, cambio: Partial<Tarea>) => void
 }) {
   const [sobre, setSobre] = useState<Cuadrante | null>(null)
+  // La tarjeta que viaja (2026-12-13): deja su hueco y los demás cuadrantes se ofrecen, como en el Tablero.
+  const [arrastrada, setArrastrada] = useState<Tarea | null>(null)
+  const terminar = () => { setArrastrada(null); setSobre(null) }
   const ancha = useMediaQuery(useTheme().breakpoints.up('md'))
   const { ref, alto } = useAltoHastaAbajo(ancha)
   const abiertas = useMemo(() => tareas.filter((t) => t.estado !== 'hecha' && t.estado !== 'cancelada'), [tareas])
@@ -64,7 +67,21 @@ export default function Matriz({ tareas, vista, alAbrir, soloLectura, alCambiarL
     try {
       await api(`/api/tareas/${t.id}`, { method: 'PATCH', body: JSON.stringify(cambio) })
       if (queda !== destino) void avisar('Vence en menos de dos días: sigue siendo urgente. Cambie su plazo para moverla ahí.')
+      else {
+        // Se deshace desde el aviso: los mismos datos, con el valor de antes.
+        const atras = { importante: Boolean(t.importante), prioridad: t.prioridad }
+        avisoBreve(`${nombreCuadrante(queda)}.`, {
+          etiqueta: 'Deshacer',
+          alHacer: () => {
+            alCambiarLocal(t.id, { ...atras, cuadrante: t.cuadrante ?? cuadranteDe(t) })
+            void api(`/api/tareas/${t.id}`, { method: 'PATCH', body: JSON.stringify(atras) })
+              .then(() => avisoBreve('Deshecho.'), () => avisoBreve('No se pudo deshacer.'))
+              .then(avisarCambio)
+          },
+        })
+      }
     } catch (err) {
+      alCambiarLocal(t.id, t)
       void avisar(mensajeError(err))
     }
     avisarCambio()
@@ -72,7 +89,7 @@ export default function Matriz({ tareas, vista, alAbrir, soloLectura, alCambiarL
 
   const soltar = (e: DragEvent, destino: Cuadrante) => {
     e.preventDefault()
-    setSobre(null)
+    terminar()
     const t = abiertas.find((x) => x.id === Number(e.dataTransfer.getData('text/x-tarea')))
     if (t) void mover(t, destino)
   }
@@ -92,28 +109,30 @@ export default function Matriz({ tareas, vista, alAbrir, soloLectura, alCambiarL
           onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setSobre((s) => (s === c.clave ? null : s)) }}
           onDrop={(e) => soltar(e, c.clave)}
           sx={{
-            display: 'flex', flexDirection: 'column', minHeight: 0, borderRadius: 3, border: '1px solid',
-            borderColor: sobre === c.clave ? PALETA.bordeFuerte : 'divider',
+            display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0, borderRadius: { xs: '20px', sm: '24px' }, overflow: 'hidden', border: '1px solid',
+            borderStyle: arrastrada && sobre !== c.clave && (arrastrada.cuadrante ?? cuadranteDe(arrastrada)) !== c.clave ? 'dashed' : 'solid',
+            borderColor: sobre === c.clave || (arrastrada && (arrastrada.cuadrante ?? cuadranteDe(arrastrada)) !== c.clave) ? PALETA.bordeFuerte : 'divider',
             bgcolor: sobre === c.clave ? PALETA.velo : `color-mix(in srgb, ${PALETA.superficieTenue} 74%, transparent)`,
             transition: 'border-color .15s, background-color .15s',
           }}
         >
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, pt: 1.1, pb: 0.9, flexShrink: 0 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 2, pt: 1.5, pb: 1, flexShrink: 0 }}>
             <Box component="span" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: colorCuadrante(c.clave), flexShrink: 0 }} />
             <Typography sx={{ fontWeight: 700, fontSize: 14 }}>{c.titulo}</Typography>
             <Typography variant="caption" color="text.secondary" sx={{ flex: 1, minWidth: 0 }} noWrap>{c.ayuda}</Typography>
-            <Typography sx={{ fontSize: 12, color: 'text.secondary', fontWeight: 600 }}>{por[c.clave].length}</Typography>
+            <Typography sx={{ fontSize: 12, color: 'text.secondary', fontWeight: 600 }}><Cuenta n={por[c.clave].length} /></Typography>
           </Box>
           {/* Escritorio: cada cuadrante se desplaza por su cuenta; celular: crece y se desplaza la página. */}
-          <Desplazable sx={{ flex: 1, minHeight: 0 }} sxContenido={{ display: 'grid', gap: 0.75, px: 1.1, pb: 1.1, minHeight: { md: '100%' }, alignContent: 'start' }}>
-            {por[c.clave].length === 0 && <Typography variant="caption" color="text.disabled" sx={{ px: 0.5, py: 1 }}>Nada aquí.</Typography>}
+          <Desplazable sx={{ flex: 1, minHeight: 0 }} sxContenido={{ display: 'grid', gap: 1, px: 1.25, pb: 1.5, minHeight: { md: '100%' }, alignContent: 'start' }}>
+            {por[c.clave].length === 0 && <Typography variant="caption" color="text.disabled" sx={{ px: 0.75, py: 1 }}>Nada aquí.</Typography>}
             {disponer(por[c.clave], vista, ordenMatriz, isoDia(new Date())).map((g) => (
               <Fragment key={g.clave}>
                 {g.titulo && <RotuloGrupo titulo={g.titulo} n={g.tareas.length} />}
-                {g.tareas.map((t) => (
+                {g.tareas.map((t, i) => (
                   <FichaTarea
-                    key={t.id} t={t} arrastrable={arrastrable} alAbrir={() => alAbrir(t)}
-                    alArrastrar={(e) => { e.dataTransfer.setData('text/x-tarea', String(t.id)); e.dataTransfer.effectAllowed = 'move' }}
+                    key={t.id} t={t} orden={i} arrastrable={arrastrable} alAbrir={() => alAbrir(t)}
+                    arrastrada={arrastrada?.id === t.id} alSoltar={terminar}
+                    alArrastrar={(e) => { e.dataTransfer.setData('text/x-tarea', String(t.id)); e.dataTransfer.effectAllowed = 'move'; window.setTimeout(() => setArrastrada(t), 0) }}
                     destinos={soloLectura ? [] : CUADRANTES.filter((x) => x.clave !== c.clave).map((x) => ({ clave: x.clave, nombre: x.titulo, color: colorCuadrante(x.clave), alElegir: () => void mover(t, x.clave) }))}
                   />
                 ))}

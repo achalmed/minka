@@ -25,9 +25,19 @@ function alUsar<K extends string>(claves: readonly K[], valor: (k: K) => string)
 export type EstadoTarea = 'por_hacer' | 'en_curso' | 'en_espera' | 'hecha' | 'cancelada'
 export type Prioridad = 'baja' | 'normal' | 'alta' | 'urgente'
 
+/** En qué va lo vinculado que tiene trámite (un oficio, un recibido): lo dice su dueño, el servidor solo lo trae. */
+export interface SituacionVinculo {
+  /** Estable: con ella se elige el tono (`tonoSituacion`, TarjetaRapida.tsx). */
+  clave: string
+  texto: string
+  /** Lo que le falta, para el `title`. */
+  ayuda: string
+}
+
 export interface Vinculo {
   id: string
   texto: string
+  situacion?: SituacionVinculo
 }
 
 export interface PuntoLista {
@@ -182,6 +192,8 @@ export interface EventoAgenda {
   actualizado_en?: string | null
   /** Una solicitud que se puso en el calendario, tenue y con su etiqueta (2026-11-24). */
   puesta_en_calendario?: boolean
+  /** Reservada (2026-12-09): solo la ven quien la creó y su responsable, y no ha salido ningún aviso. */
+  privado?: boolean
   /** Lo que su aviso tiene en el grupo de Telegram (2026-12-07); ausente: el chat no contestó y no se dice nada. */
   copias_telegram?: CopiaTelegram[]
   /** Solo en `/api/agenda/por-confirmar`: la fecha ya pasó y lo que ya ocupa esa hora. */

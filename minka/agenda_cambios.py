@@ -24,7 +24,16 @@ Aquí se decide, sin IA y sin adivinar, a qué actividad de la agenda se refiere
    vinculado al recibido (`entrada:N`), en la bitácora y, si cambió de verdad, vuelve a publicar su aviso (como al
    editarlo); lo que el detector de fechas propuso del mismo recibido para ese día se retira (sería un duplicado).
 
-Puro: `cambio_de`, `clave_organo`, `mismo_organo`, `numero_sesion`, `numero_de`, `titulo_de`, `coincidencias`,
+**La respuesta a un documento nuestro** (2026-12-11, Edison: «no es solicitud, es reunión confirmada a nuestro
+documento»). Cuando el recibido CONTESTA un oficio de la entidad, la actividad lleva `responde_a` («doc:N», el oficio
+nuestro) y, si la entidad concede o confirma lo pedido, `confirma`. Entonces la actividad es la que ya está vinculada
+a ese oficio ese día (la que el detector propuso al escribirlo, o la que alguien agendó), se llame como se llame; lo
+reservado también cuenta, y sigue reservado. Y lo que estaba por confirmar queda CONFIRMADO, con su nota: se anuncia
+como lo agendado (no como una solicitud) y vuelve a «por confirmar» desde el botón «Estado» de su tarjeta. Antes el
+título distinto («Reunión de trabajo solicitada por el despacho…» frente a «Reunión con la UGEL…», parecido 0,34) la
+daba por nueva y se duplicaba, por confirmar.
+
+Puro: `cambio_de`, `responde_a_de`, `confirma_de`, `clave_organo`, `mismo_organo`, `numero_sesion`, `numero_de`, `titulo_de`, `coincidencias`,
 `cambios_para`, `resumen_de`. Lo demás lee o escribe la base de Minka. Pruebas: tests/test_agenda_cambios.py.
 """
 from __future__ import annotations
@@ -88,6 +97,20 @@ def cambio_de(act: dict) -> str:
     if antes is not None and ahora is not None and (antes.date() != ahora.date() or (h_antes and h_ahora and antes != ahora)):
         return "reprogramacion"
     return "nueva"
+
+
+# --- la respuesta a un documento nuestro --------------------------------------------------------------------------
+
+def responde_a_de(act: dict) -> str:
+    """El documento de la entidad que el recibido contesta, como vínculo («doc:12»), o «» si no contesta ninguno. Puro."""
+    v = _texto(act.get("responde_a")).lower()
+    return v if re.fullmatch(r"doc:\d{1,9}", v) else ""
+
+
+def confirma_de(act: dict) -> bool:
+    """¿La entidad concede o confirma la actividad que el despacho pidió? Lo dice quien leyó el recibido (`confirma`), y
+    solo vale si contesta un documento nuestro y no viene a suspender ni a cancelar. Puro."""
+    return bool(act.get("confirma")) and bool(responde_a_de(act)) and cambio_de(act) not in ESTADO_DE_CAMBIO
 
 
 # --- de qué órgano es: el Pleno o una comisión, por su nombre ---------------------------------------------------
@@ -207,6 +230,9 @@ class Candidata:
     serie_id: int | None = None
     temas: list[str] = field(default_factory=list)
     externo_id: str = ""
+    # A qué está vinculada («doc:12», «entrada:7») y si está reservada (2026-12-11: la respuesta a un documento nuestro).
+    vinculos: tuple[str, ...] = ()
+    privado: bool = False
 
     @property
     def clave(self) -> str:
@@ -251,7 +277,8 @@ def fecha_objetivo(act: dict, tz) -> tuple[date | None, str]:
 
 def coincidencias(candidatas: list[Candidata], act: dict, tz, excluir: str = "", hoy: date | None = None) -> tuple[str, list[Candidata]]:
     """('una', [c]) si se sabe con seguridad cuál es; ('varias', [...]) si hay que elegir; ('ninguna', []) si no está.
-    Las reglas, en orden (el módulo lo explica): mismo órgano y mismo número de sesión; mismo órgano y mismo día (sin otro
+    Las reglas, en orden (el módulo lo explica): la vinculada al documento nuestro que el recibido contesta (`responde_a`),
+    ese día; mismo órgano y mismo número de sesión; mismo órgano y mismo día (sin otro
     número); fuera de los órganos, mismo día y título parecido. Con varias, la de la misma hora. Una reprogramación que no
     dice qué fecha cambia ni el número nunca es segura. Lo descartado no cuenta, ni lo que el detector de fechas propuso
     del mismo documento (`excluir`: «entrada:N»; es su eco, y se retira). Entre las que se ofrecen para elegir una
@@ -271,6 +298,15 @@ def coincidencias(candidatas: list[Candidata], act: dict, tz, excluir: str = "",
         # Una ocurrencia separada de su serie es la de su fecha original y la de la fecha en que quedó.
         return c.inicio.astimezone(tz).date() == dia or (c.serie_id is not None and c.ocurrencia == dia.isoformat())
 
+    # La respuesta a un documento nuestro: la actividad vinculada a ese documento ese día ES la que se contesta, aunque
+    # el recibido la nombre de otro modo (2026-12-11).
+    nuestro = responde_a_de(act)
+    if nuestro:
+        del_documento = [c for c in vivas if nuestro in c.vinculos and del_dia(c)]
+        if del_documento:
+            return _desempatar(del_documento, hora, tz)
+    # Lo reservado solo entra por ahí: fuera de la respuesta a su documento, no se ofrece ni se toca.
+    vivas = [c for c in vivas if not c.privado]
     if organo:
         propias = [c for c in vivas if mismo_organo(organo, clave_organo(c.titulo, c.tipo))]
         if numero:
@@ -374,6 +410,11 @@ def cambios_para(c: Candidata, act: dict, tz) -> dict:
         titulo = titulo_de(act)
         if numero and titulo and numero_sesion(c.titulo) != numero and numero_sesion(titulo) == numero:
             salida["titulo"] = titulo
+        if confirma_de(act) and c.estado == "propuesto":
+            # La entidad concedió lo que el despacho pidió: ya no espera a nadie (2026-12-11).
+            salida["estado"] = "confirmado"
+            documento = _texto(act.get("documento"))
+            salida["nota"] = ("Confirmada por la entidad" + (f" con {documento}" if documento else "") + ".")[:500]
     if salida and cambio != "nueva":
         motivo = _texto(act.get("motivo")).rstrip(".")
         documento = _texto(act.get("documento"))
@@ -404,6 +445,8 @@ def resumen_de(c: Candidata, cambios: dict, tz) -> list[str]:
     if "temas" in cambios:
         n = len(cambios["temas"])
         lineas.append(f"Agenda: {n} tema{'s' if n != 1 else ''}")
+    if cambios.get("estado") == "confirmado" and c.privado:
+        lineas.append("Está reservada: no se anuncia hasta publicarla")
     return lineas
 
 
@@ -475,6 +518,26 @@ async def candidatas(sesion, act: dict) -> list[Candidata]:
             EventoAgenda.recurrencia.is_(None), or_(*[EventoAgenda.externo_id.like(k) for k in claves])))).scalars().all():
         if e.id not in vistas:
             salida.append(_unica(e, oc))
+    nuestro = responde_a_de(act)
+    if nuestro:
+        # La respuesta a un documento nuestro (2026-12-11): a qué está vinculada cada una, y también lo RESERVADO de ese
+        # documento ese día (`_eventos_en` no lo da: la reunión que el despacho pidió y aún no publicó es la que se contesta).
+        from minka.modelos import VinculoMinka
+
+        ids = [int(o.split(":", 1)[1]) for o in (await sesion.execute(select(VinculoMinka.origen).where(
+            VinculoMinka.destino == nuestro, VinculoMinka.origen.like("evento:%")))).scalars().all()
+               if o.split(":", 1)[1].isdigit()]
+        vistas = {c.evento_id for c in salida}
+        faltan = [i for i in dict.fromkeys(ids) if i not in vistas]
+        if faltan:
+            for e in (await sesion.execute(select(EventoAgenda).where(
+                    EventoAgenda.id.in_(faltan), EventoAgenda.recurrencia.is_(None), EventoAgenda.privado.is_(True),
+                    EventoAgenda.inicio >= desde, EventoAgenda.inicio < hasta))).scalars().all():
+                salida.append(_unica(e, oc))
+        del_documento = set(ids)
+        for c in salida:
+            if c.evento_id in del_documento:
+                c.vinculos = (*c.vinculos, nuestro)
     return salida
 
 
@@ -485,21 +548,22 @@ def _unica(e, oc) -> Candidata:
         serie, fecha = (int(sid) if sid.isdigit() else None), (f or None)
     return Candidata(e.id, e.titulo, e.tipo, e.estado, e.inicio, e.fin, e.todo_el_dia, e.lugar or "", e.descripcion or "",
                      ocurrencia=fecha if serie else None, serie_id=serie, temas=oc.partes(e.descripcion or "")[0],
-                     externo_id=e.externo_id or "")
+                     externo_id=e.externo_id or "", privado=bool(getattr(e, "privado", False)))
 
 
 async def proponer(sesion, act: dict) -> dict:
     """Lo que el documento haría en la agenda, SIN escribir: {accion, cambio, objetivo, candidatos, cambios (líneas para la
     persona), actividad}. `accion`: «actualizar» (se sabe cuál es y algo cambia), «nada» (ya está así: solo se vincula),
     «elegir» (varias pueden ser: la persona elige), «crear» (no está: se propone como nueva) o «sin_actividad» (suspende o
-    cancela algo que no está en la agenda: nada que hacer)."""
+    cancela algo que no está en la agenda: nada que hacer). `confirma` (2026-12-11): la entidad concede lo que el despacho
+    pidió en el documento que contesta; lo que estaba por confirmar queda confirmado y lo que se cree nace confirmado."""
     from minka import tareas as svc
 
     tz = svc.zona()
     cambio = cambio_de(act)
     veredicto, lista = coincidencias(await candidatas(sesion, act), act, tz)
     salida = {"accion": "", "cambio": cambio, "cambio_nombre": NOMBRE_CAMBIO[cambio], "objetivo": None, "candidatos": [],
-              "cambios": [], "actividad": act}
+              "cambios": [], "actividad": act, "confirma": confirma_de(act)}
     if veredicto == "una":
         c = lista[0]
         cambios = cambios_para(c, act, tz)
@@ -570,16 +634,25 @@ async def _escribir(sesion, c: Candidata, cambios: dict, act: dict, destino: str
         raise Eleccion("La actividad ya no existe.")
     if not c.es_ocurrencia:
         emitido = None
+        confirmada = False
         if cambios:
+            from minka import agenda_reglas as ar
+
             estado_antes, inicio_antes = e.estado, e.inicio
             _poner(e, cambios, oc.partes)
             e.version = (e.version or 1) + 1
             e.actualizado_por = quien
+            # Confirmar lo que estaba por confirmar (2026-12-11: la entidad concedió lo que el despacho pidió) es el mismo
+            # hecho que confirmarlo desde su ficha: lo cuenta `evento.creado`, con la fecha que quedó.
+            confirmada = not ar.en_calendario(estado_antes) and ar.en_calendario(e.estado)
             # Lo que el documento movió o canceló es el mismo hecho que desde la ficha (2026-11-24): el chat deja solo el
             # aviso reprogramado.
-            emitido = svc.emitir_cambio_evento(sesion, e, estado_antes, inicio_antes, usuario)
-        await _vincular(sesion, e, destino, usuario)
-        return e.id, False, [f"evento:{e.id}"] if cambios and emitido not in svc.LOS_PONE_AL_DIA_EL_ANFITRION else []
+            emitido = svc.emitir_cambio_evento(sesion, e, estado_antes, None if confirmada else inicio_antes, usuario)
+        await _vincular(sesion, e, destino, usuario, anunciar=not confirmada)
+        if confirmada:
+            # Después de vincular el recibido: «Atendidos · Agendados» lo cuenta con él (`anunciar_recibidos`).
+            await svc.anunciar_evento(sesion, e, usuario, clave=f"evento:{e.id}:creado:v{e.version}")
+        return e.id, confirmada, [f"evento:{e.id}"] if cambios and emitido not in svc.LOS_PONE_AL_DIA_EL_ANFITRION else []
     # Una ocurrencia de una serie: lo que no la mueve, en lo suyo; lo que la mueve, la separa. El lugar va en lo suyo si
     # `ocurrencias` lo guarda (hoy guarda responsable, título y descripción).
     separan = {k for k in SEPARAN if not (k == "lugar" and "lugar" in oc.CAMPOS)}
@@ -645,9 +718,9 @@ async def _separar(sesion, serie, c: Candidata, tz, quien: int | None):
     return nuevo
 
 
-async def _vincular(sesion, e, destino: str, usuario) -> None:
+async def _vincular(sesion, e, destino: str, usuario, anunciar: bool = True) -> None:
     """El recibido, vinculado al evento sin quitar lo demás; si pedía agendar, «Atendidos · Agendados» lo cuenta (como al
-    vincularlo a mano)."""
+    vincularlo a mano). `anunciar=False`: lo cuenta quien llama (al confirmar la actividad, con todos sus recibidos)."""
     from minka import tareas as svc
 
     origen = f"evento:{e.id}"
@@ -655,7 +728,8 @@ async def _vincular(sesion, e, destino: str, usuario) -> None:
     if not destino or destino in actuales:
         return
     await svc.poner_vinculos(sesion, origen, [*actuales, destino], getattr(usuario, "id", None))
-    await svc.anunciar_recibidos(sesion, e, usuario, [destino], solo_para_agendar=True)
+    if anunciar:
+        await svc.anunciar_recibidos(sesion, e, usuario, [destino], solo_para_agendar=True)
 
 
 async def _retirar_detectados(sesion, destino: str, dias: set[date], conservar: set[int]) -> int:

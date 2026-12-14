@@ -11,6 +11,7 @@
  * con el texto (hasta seis renglones) sin guardar saltos; Intro no inserta uno, y en el paso nuevo lo agrega.
  */
 import { useCallback, useEffect, useState } from 'react'
+import { mostrarRelacionados } from './calendario'
 import Dialog from '@mui/material/Dialog'
 import DialogTitle from '@mui/material/DialogTitle'
 import DialogContent from '@mui/material/DialogContent'
@@ -138,6 +139,9 @@ export default function DialogoTarea({
   const op = useOpcionesTareas()
   const [b, setB] = useState<Borrador>(VACIO)
   const [tarea, setTarea] = useState<Tarea | null>(null)
+  // Lo vinculado a la tarea abierta se ve en el panel de su módulo (vista dividida, 2026-12-13).
+  const vinculados = abierto ? (tarea?.vinculos ?? []).map((v) => v.id).join('|') : ''
+  useEffect(() => { if (vinculados) mostrarRelacionados(vinculados.split('|').map((id) => ({ id }))) }, [vinculados])
   const [error, setError] = useState('')
   const [ocupado, setOcupado] = useState(false)
   const [nuevoPunto, setNuevoPunto] = useState('')

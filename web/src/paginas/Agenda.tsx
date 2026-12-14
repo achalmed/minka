@@ -15,9 +15,12 @@
  * «Pegar actividades» con ese texto ya leído).
  * «Agendar» es una entrada doble (fase 9.5): formulario o resultado del prompt; el «Nuevo evento»
  * que abre un clic en el calendario ofrece también pegar el resultado del prompt.
+ * 2026-12-13 (el mosaico de Qillqa en cada módulo): la franja de título dice el periodo que se ve y cuánto hay en él, con
+ * «Agendar» y las fechas a la derecha; la pieza en tinta es EL DÍA DE HOY (`HoyEnTinta`): al lado del calendario desde
+ * 1200 px, con sus actividades, y más angosto como una franja baja encima; la rejilla va en una ficha de radio grande.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import Box from '@mui/material/Box'
 import Container from '@mui/material/Container'
 import Typography from '@mui/material/Typography'
@@ -27,6 +30,8 @@ import LinearProgress from '@mui/material/LinearProgress'
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
 import ButtonBase from '@mui/material/ButtonBase'
+import IconButton from '@mui/material/IconButton'
+import Tooltip from '@mui/material/Tooltip'
 import useMediaQuery from '@mui/material/useMediaQuery'
 import { useTheme } from '@mui/material/styles'
 import AddIcon from '@mui/icons-material/Add'
@@ -34,7 +39,16 @@ import UploadFileOutlinedIcon from '@mui/icons-material/UploadFileOutlined'
 import CalendarMonthOutlinedIcon from '@mui/icons-material/CalendarMonthOutlined'
 import ImageOutlinedIcon from '@mui/icons-material/ImageOutlined'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
-import { api, Marco, BarraModulo, PALETA, ElegirEntrada, hay } from '@qillqa/tiqsi'
+import { api, Marco, BarraModulo, PALETA, ElegirEntrada, hay, BotonRedondo, Cuenta, FranjaTitulo, TINTA, entrada, type ParteContexto } from '@qillqa/tiqsi'
+import ZoomInIcon from '@mui/icons-material/ZoomIn'
+import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown'
+import Menu from '@mui/material/Menu'
+import MenuItem from '@mui/material/MenuItem'
+import ListItemText from '@mui/material/ListItemText'
+import { MODOS_TARJETA, modoDe, modoVivo, type ModoTarjeta } from '../componentes/tareas/tarjetaModo'
+import ZoomOutIcon from '@mui/icons-material/ZoomOut'
+import UnfoldLessIcon from '@mui/icons-material/UnfoldLess'
+import UnfoldMoreIcon from '@mui/icons-material/UnfoldMore'
 import Calendario, { type VistaCalendario } from '../componentes/tareas/Calendario'
 import DialogoEvento from '../componentes/tareas/DialogoEvento'
 import { copiarCalendario, descargarCalendario } from '../componentes/tareas/calendarioImagen'
@@ -46,6 +60,7 @@ import DialogoPegarAgenda from '../componentes/tareas/DialogoPegarAgenda'
 import NavegarDias from '../componentes/tareas/NavegarDias'
 import { fechaDe, moverFecha, rangoDe, tituloDe } from '../componentes/tareas/rangoDias'
 import PorConfirmar, { useSolicitudes } from '../componentes/tareas/PorConfirmar'
+import type { Hoy } from '../componentes/tareas/PanelHoy'
 import { SIN_FILTROS, puestos, type Filtros } from '../componentes/tareas/filtrosPorConfirmar'
 import { propuestasVisibles } from '../componentes/tareas/solicitudesEnCalendario'
 import OrdinariasEnSemana from '../componentes/tareas/OrdinariasEnSemana'
@@ -59,7 +74,90 @@ import { COLOR_TIPO, FONDO_TIPO, NOMBRE_TIPO, type Choque, type EventoAgenda, ty
 
 const VISTAS: VistaCalendario[] = ['mes', 'semana', 'tres', 'dia']
 
+/** Los tamaños del calendario, del más chico al más grande. */
+const ZOOMS = [0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.25]
 const VISTAS_MENU: [VistaCalendario, string][] = [['mes', 'Mes'], ['semana', 'Semana'], ['tres', '3 días'], ['dia', 'Día']]
+
+const VELO_TINTA = 'rgba(127, 127, 127, .22)'
+const FLECHA = <Box component="svg" viewBox="0 0 24 24" aria-hidden sx={{ width: 20, height: 20, fill: 'currentColor' }}><path d="M6 6v2h8.59L5 17.59 6.41 19 16 9.41V18h2V6z" /></Box>
+
+/**
+ * EL DÍA DE HOY, la pieza en tinta de la Agenda (2026-12-13): qué día es, cuántas actividades confirmadas tiene y cuáles
+ * (las que ya pasaron, tenues), con las tareas de la persona para hoy al pie. `lateral`: la tarjeta alta junto al
+ * calendario; si no, una franja baja a todo el ancho con lo que sigue. Lee lo mismo que el «Hoy» del Inicio.
+ */
+function HoyEnTinta({ lateral, alVerDia, alAbrirEvento }: { lateral: boolean; alVerDia: (fecha: string) => void; alAbrirEvento: (e: EventoAgenda) => void }) {
+  const navegar = useNavigate()
+  const [hoy, setHoy] = useState<Hoy | null>(null)
+  const leer = useCallback(() => { api<Hoy>('/api/agenda/hoy').then(setHoy).catch(() => { /* sin el día, la tarjeta dice solo la fecha */ }) }, [])
+  useEffect(leer, [leer])
+  useAlCambiar(leer)
+  const ahora = new Date()
+  const fecha = hoy?.fecha ?? isoDia(ahora)
+  // «domingo 13 de diciembre»: el día de la semana va de rótulo y el resto, en grande.
+  const [semana, , , mes] = tituloDia(ahora).split(' ')
+  const paso = (e: EventoAgenda) => !e.todo_el_dia && new Date(e.fin ?? e.inicio).getTime() < ahora.getTime()
+  const eventos = hoy?.eventos ?? []
+  // En la franja baja, solo lo que falta (dos como mucho); en la tarjeta alta, el día entero.
+  const lista = lateral ? eventos.slice(0, 7) : eventos.filter((e) => !paso(e)).slice(0, 2)
+  const resto = eventos.length - lista.length
+  const vencidas = hoy?.tareas.filter((t) => t.vencida).length ?? 0
+  const filaEvento = (e: EventoAgenda) => (
+    <ButtonBase key={e.clave ?? e.id} onClick={() => alAbrirEvento(e)} title={e.lugar ? `${tituloAgenda(e.titulo)} · ${e.lugar}` : tituloAgenda(e.titulo)}
+      sx={{ display: 'grid', gridTemplateColumns: '44px minmax(0, 1fr)', columnGap: 1.25, alignItems: 'start', textAlign: 'left', width: '100%', minHeight: 32, px: 1, py: 0.6, mx: -1, borderRadius: '10px', color: 'inherit',
+        opacity: paso(e) ? 0.55 : 1, '&:hover': { bgcolor: VELO_TINTA }, '@media (pointer: coarse)': { minHeight: 44 } }}>
+      <Box component="span" sx={{ fontSize: 13, fontWeight: 600, lineHeight: 1.4, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{e.todo_el_dia ? 'Día' : horaDe(e.inicio)}</Box>
+      <Box component="span" sx={{ minWidth: 0 }}>
+        <Box component="span" sx={{ fontSize: 13, lineHeight: 1.4, overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: lateral ? 2 : 1, WebkitBoxOrient: 'vertical', overflowWrap: 'anywhere', textDecoration: e.estado === 'cancelado' || e.estado === 'suspendido' ? 'line-through' : 'none' }}>{tituloAgenda(e.titulo)}</Box>
+        {lateral && e.lugar && <Box component="span" sx={{ display: 'block', fontSize: 12, lineHeight: 1.35, opacity: 0.72, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.lugar}</Box>}
+      </Box>
+    </ButtonBase>
+  )
+  const cifras = (
+    <Typography component="p" sx={{ m: 0, fontSize: 13, lineHeight: 1.45, opacity: 0.72 }}>
+      {!hoy ? 'Leyendo el día…' : eventos.length === 0 ? 'Nada agendado para hoy' : <><Cuenta n={eventos.length} /> {eventos.length === 1 ? 'actividad' : 'actividades'}{hoy.choques.length > 0 ? ` · ${textoCruces(hoy.choques.length)}` : ''}</>}
+    </Typography>
+  )
+  const tareasDeHoy = hoy && hoy.tareas.length > 0 && (
+    <ButtonBase onClick={() => navegar('/tareas?ver=hoy')} title="Ver mis tareas de hoy"
+      sx={{ justifyContent: 'flex-start', textAlign: 'left', minHeight: 32, px: 1, mx: -1, borderRadius: '10px', fontSize: 13, color: 'inherit', '&:hover': { bgcolor: VELO_TINTA }, '@media (pointer: coarse)': { minHeight: 44 } }}>
+      <Box component="span" sx={{ fontWeight: 600, mr: 0.5 }}>{hoy.tareas.length}</Box>{hoy.tareas.length === 1 ? 'tarea para hoy' : 'tareas para hoy'}
+      {vencidas > 0 && <Box component="span" sx={{ opacity: 0.72 }}>{` · ${vencidas} ${vencidas === 1 ? 'vencida' : 'vencidas'}`}</Box>}
+    </ButtonBase>
+  )
+  const cabeza = (
+    <Box sx={{ minWidth: 0 }}>
+      <Typography component="p" sx={{ m: 0, fontSize: 12, fontWeight: 600, letterSpacing: '.06em', textTransform: 'uppercase', opacity: 0.72 }}>Hoy · {semana}</Typography>
+      <Typography component="h3" sx={{ m: 0, mt: 0.25, fontSize: lateral ? 30 : { xs: 24, sm: 28 }, fontWeight: 600, lineHeight: 1.1, letterSpacing: '-0.03em', whiteSpace: 'nowrap' }}>
+        {ahora.getDate()} <Box component="span" sx={{ fontSize: '0.55em', fontWeight: 500, letterSpacing: '-0.01em', opacity: 0.72 }}>de {mes}</Box>
+      </Typography>
+    </Box>
+  )
+  const verDia = <BotonRedondo titulo="Ver el día de hoy" alPulsar={() => alVerDia(fecha)} relleno sobreTinta tamano={lateral ? 40 : 36}>{FLECHA}</BotonRedondo>
+  if (lateral) {
+    return (
+      <Box component="section" aria-label="Hoy" sx={{ ...TINTA, p: 2.5, display: 'grid', gap: 1.25, ...entrada(1) }}>
+        <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}><Box sx={{ flex: 1, minWidth: 0 }}>{cabeza}</Box>{verDia}</Box>
+        {cifras}
+        {lista.length > 0 && <Box sx={{ display: 'grid', gap: 0.25 }}>{lista.map(filaEvento)}</Box>}
+        {resto > 0 && <Typography sx={{ fontSize: 12, opacity: 0.72 }}>y {resto} más</Typography>}
+        {tareasDeHoy && <Box sx={{ display: 'grid', borderTop: '1px solid', borderColor: 'rgba(127, 127, 127, .35)', pt: 0.75 }}>{tareasDeHoy}</Box>}
+      </Box>
+    )
+  }
+  return (
+    <Box component="section" aria-label="Hoy"
+      sx={{ ...TINTA, borderRadius: '20px', px: 2, py: 1.5, mb: 1.5, display: 'grid', columnGap: 2.5, rowGap: 0.75, alignItems: 'center', gridTemplateColumns: { xs: 'minmax(0, 1fr) auto', sm: 'auto minmax(0, 1fr) auto' }, ...entrada(1) }}>
+      {cabeza}
+      <Box sx={{ order: { xs: 3, sm: 0 }, gridColumn: { xs: '1 / -1', sm: 'auto' }, minWidth: 0, display: 'grid', gap: 0.25 }}>
+        {cifras}
+        {lista.map(filaEvento)}
+        {tareasDeHoy}
+      </Box>
+      {verDia}
+    </Box>
+  )
+}
 
 export default function Agenda() {
   const [consulta, setConsulta] = useSearchParams()
@@ -72,6 +170,27 @@ export default function Agenda() {
   const { eventos: solicitudes, error: errorSolicitudes } = useSolicitudes()
   const porConfirmar = solicitudes ? solicitudes.length : cuantasEsperan
   const [filtros, setFiltros] = useState<Filtros>(SIN_FILTROS)
+  // Junto al calendario la lista se puede recoger (2026-12-11, Edison: «opción para ocultar esto»); se recuerda.
+  const [listaOculta, setListaOculta] = useState(() => { try { return localStorage.getItem('qillqa_agenda_por_confirmar') === 'oculta' } catch { return false } })
+  const ocultarLista = (v: boolean) => { setListaOculta(v); try { localStorage.setItem('qillqa_agenda_por_confirmar', v ? 'oculta' : 'visible') } catch { /* sin almacenamiento */ } }
+  const alLado = ancho && porConfirmar > 0 && !listaOculta
+  const [completas, setCompletas] = useState(() => { try { return localStorage.getItem('qillqa_agenda_tarjetas') !== 'compactas' } catch { return true } })
+  const ponerCompletas = (v: boolean) => { setCompletas(v); try { localStorage.setItem('qillqa_agenda_tarjetas', v ? 'completas' : 'compactas') } catch { /* sin almacenamiento */ } }
+  // El tamaño del calendario (2026-12-13, Edison, con la semana en un cuarto de la vista dividida: «opción de zoom solo
+  // para calendario, así reducimos el tamaño de letra y elementos»). Se recuerda por separado donde hay poco ancho (un
+  // panel) y donde hay mucho; en lo angosto nace al 80 %.
+  const conZoom = useMediaQuery('(min-width:600px)')
+  const claveZoom = window.innerWidth < 1100 ? 'qillqa_agenda_zoom_angosto' : 'qillqa_agenda_zoom'
+  const [zoom, setZoom] = useState(() => {
+    try { const v = Number(localStorage.getItem(claveZoom)); if (ZOOMS.includes(v)) return v } catch { /* sin almacenamiento */ }
+    return window.innerWidth < 1100 ? 0.8 : 1
+  })
+  const ponerZoom = (v: number) => { setZoom(v); try { localStorage.setItem(claveZoom, String(v)) } catch { /* sin almacenamiento */ } }
+  // Qué cuenta la línea tenue de cada tarjeta (2026-12-13, tarjetaModo.ts): se elige en la barra y se recuerda en el equipo.
+  const [modoTarjeta, setModoTarjeta] = useState<ModoTarjeta>(() => { try { return modoDe(localStorage.getItem('qillqa_agenda_tarjeta_modo')) } catch { return 'lugar' } })
+  const [anclaModo, setAnclaModo] = useState<HTMLElement | null>(null)
+  const ponerModo = (m: ModoTarjeta) => { setAnclaModo(null); setModoTarjeta(m); try { localStorage.setItem('qillqa_agenda_tarjeta_modo', m) } catch { /* sin almacenamiento */ } }
+  const pasoZoom = (d: number) => { const i = ZOOMS.indexOf(zoom) + d; if (i >= 0 && i < ZOOMS.length) ponerZoom(ZOOMS[i]) }
   const vista: VistaCalendario = VISTAS.includes(consulta.get('vista') as VistaCalendario) ? (consulta.get('vista') as VistaCalendario) : 'tres'
   const fecha = useMemo(() => fechaDe(consulta.get('fecha')), [consulta])
   const [eventos, setEventos] = useState<EventoAgenda[]>([])
@@ -149,11 +268,18 @@ export default function Agenda() {
   // no viaja); con la versión, para no pisar a quien la cambió mientras tanto. Se relee antes de soltar la tarjeta.
   const reprogramarArrastrada = useCallback(async (e: EventoAgenda, inicio: Date, fin: Date | null) => {
     try {
-      await api(`/api/agenda/eventos/${e.id}/reprogramar`, {
+      const r = await api<{ version?: number }>(`/api/agenda/eventos/${e.id}/reprogramar`, {
         method: 'POST',
         body: JSON.stringify({ inicio: inicio.toISOString(), fin: fin?.toISOString() ?? null, todo_el_dia: false, version: e.version }),
       })
-      avisoBreve(`«${tituloAgenda(e.titulo)}» pasó al ${tituloDia(inicio)}, ${horaDe(inicio.toISOString())}.`)
+      // Un arrastre equivocado se deshace desde el aviso (2026-12-13): vuelve a su fecha y hora de antes.
+      avisoBreve(`«${tituloAgenda(e.titulo)}» pasó al ${tituloDia(inicio)}, ${horaDe(inicio.toISOString())}.`, {
+        etiqueta: 'Deshacer',
+        alHacer: () => void api(`/api/agenda/eventos/${e.id}/reprogramar`, {
+          method: 'POST',
+          body: JSON.stringify({ inicio: e.inicio, fin: e.fin, todo_el_dia: e.todo_el_dia, version: r?.version ?? e.version + 1 }),
+        }).then(() => avisoBreve('Deshecho.'), () => avisoBreve('No se pudo deshacer: alguien la cambió después.')).then(() => leer({ fresca: true })),
+      })
       await leer({ fresca: true })
     } catch (x) {
       await leer({ fresca: true })  // la versión vigente (409: otra persona la cambió) y, después, el porqué
@@ -161,6 +287,22 @@ export default function Agenda() {
     }
   }, [leer])
   useAlCambiar(useCallback((motivo) => void leer({ silencioso: motivo === 'volver', fresca: true }), [leer]))
+  // Los modos que hablan de documentos dependen de otro módulo (un oficio se firma o se envía en Gestión documental, a
+  // veces en el panel de al lado): mientras estén puestos, la Agenda relee sola, sin la barra de carga, cada minuto y al
+  // volver el foco a esta ventana (como mucho cada 10 s).
+  useEffect(() => {
+    if (!modoVivo(modoTarjeta)) return
+    let ultima = Date.now()
+    const releer = (pausa: number) => {
+      if (document.visibilityState !== 'visible' || Date.now() - ultima < pausa) return
+      ultima = Date.now()
+      void leer({ silencioso: true, fresca: true })
+    }
+    const reloj = window.setInterval(() => releer(55_000), 60_000)
+    const alFoco = () => releer(10_000)
+    window.addEventListener('focus', alFoco)
+    return () => { window.clearInterval(reloj); window.removeEventListener('focus', alFoco) }
+  }, [modoTarjeta, leer])
   useLecturaNueva(['/api/agenda/eventos?'], useCallback(() => void leer({ silencioso: true }), [leer]))
   useCambioSolicitudes(useCallback(({ ids, cambio, sale }) => {
     if (sale || cambio?.puesta_en_calendario === false) setPropuestas((l) => l.filter((e) => !ids.includes(e.id)))
@@ -210,8 +352,18 @@ export default function Agenda() {
   const hayPropuestas = visibles.some((e) => e.estado === 'propuesto')
   const imagen = { vista, fecha, titulo, eventos: visibles, feriados }
   const graves = choques.filter((c) => c.gravedad === 'alta')
+  // Lo que cuenta la franja: lo confirmado de los días que se ven y las tareas con plazo en ellos (lo que pinta la rejilla).
+  const contexto: ParteContexto[] = enLista
+    ? [{ n: porConfirmar, texto: 'esperan confirmación', uno: 'espera confirmación', siempre: true }]
+    : [
+        { n: eventos.length, texto: 'actividades', uno: 'actividad', siempre: !cargando },
+        { n: tareas.length, texto: 'tareas con plazo', uno: 'tarea con plazo' },
+      ]
+  const lineaEspera = (!ancho && (porConfirmar > 0 || enLista)) || (ancho && porConfirmar > 0 && listaOculta)
+  // Una actividad de hoy: su tarjeta rápida si está entre lo que se ve; si no, su ficha.
+  const abrirDeHoy = (e: EventoAgenda) => (visibles.some((x) => claveDe(x) === claveDe(e)) ? setTarjeta(claveDe(e)) : setAbierto({ id: e.id, ocurrencia: e.ocurrencia }))
   const lista = (
-    <PorConfirmar solicitudes={solicitudes} errorLectura={errorSolicitudes} filtros={filtros} alFiltrar={setFiltros} soloLectura={soloLectura}
+    <PorConfirmar alOcultar={ancho ? () => ocultarLista(true) : undefined} solicitudes={solicitudes} errorLectura={errorSolicitudes} filtros={filtros} alFiltrar={setFiltros} soloLectura={soloLectura}
       // Junto al calendario, solo lo de los días que se ven; en el celular la lista es una vista propia, con todo.
       dias={enLista ? undefined : [desde, hasta]} rotuloDias={(titulo.charAt(0).toUpperCase() + titulo.slice(1)).replace(/ de \d{4}$/, '')}
       alAbrir={(e) => setAbierto({ id: e.id })}
@@ -226,47 +378,97 @@ export default function Agenda() {
       fondo={PALETA.fondo}
     >
       <Container maxWidth="xl" sx={{ py: { xs: 1.5, sm: 2.5 }, px: { xs: 1.5, sm: 3 } }}>
-        {/* La navegación de fechas va en la misma barra que «Agendar» (2026-10-22, Edison: «encabezados limpios, como
-            Google»): una fila menos sobre el calendario. */}
-        <BarraModulo
-          alActualizar={() => leer({ fresca: true })}
-          mb={1.5}
-          principal={!soloLectura && (
-            <Button variant="contained" startIcon={<AddIcon />} onClick={(e) => agendar(e.currentTarget)}>Agendar</Button>
-          )}
-          mas={[
-            // La vista entera como imagen (2026-11-01): la semana, el mes, los tres días o el día que se está viendo.
-            !enLista && { etiqueta: 'Descargar como imagen', icono: <ImageOutlinedIcon fontSize="small" />, alPulsar: () => { descargarCalendario(imagen).catch((x) => setError(mensajeError(x))) } },
-            !enLista && { etiqueta: 'Copiar como imagen', icono: <ContentCopyIcon fontSize="small" />, alPulsar: () => { copiarCalendario(imagen).then(() => avisoBreve('Imagen copiada: péguela donde quiera enviarla.')).catch((x) => setError(mensajeError(x))) } },
-            { etiqueta: 'Ver en otro calendario (ICS)', icono: <CalendarMonthOutlinedIcon fontSize="small" />, alPulsar: () => setSuscribir(true) },
-            !soloLectura && { etiqueta: 'Importar un .ics', icono: <UploadFileOutlinedIcon fontSize="small" />, alPulsar: () => setImportar(true) },
-          ]}
+        {/* La franja de título (2026-12-13): el periodo que se ve y cuánto hay en él; a la derecha, la barra de siempre
+            («Agendar», las fechas y las vistas, actualizar y «⋮»). */}
+        <FranjaTitulo
+          titulo={enLista ? 'Por confirmar' : 'Agenda'}
+          nota={enLista ? undefined : <Box component="span" sx={{ color: 'text.primary', fontWeight: 600 }}>{titulo.charAt(0).toUpperCase() + titulo.slice(1)}</Box>}
+          contexto={contexto}
+          sx={{ mb: 1.5 }}
         >
-          {!enLista && (
-            <NavegarDias vista={vista} vistas={VISTAS_MENU} titulo={titulo} etiqueta="Vista del calendario"
-              alMover={mover} alHoy={() => ir({ fecha: isoDia(new Date()) })} alVista={(v) => ir({ vista: v })} />
-          )}
-        </BarraModulo>
-        {!ancho && (porConfirmar > 0 || enLista) && (
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            <BarraModulo
+              alActualizar={() => leer({ fresca: true })}
+              mb={0}
+              principal={!soloLectura && (
+                <Button variant="contained" startIcon={<AddIcon />} onClick={(e) => agendar(e.currentTarget)}>Agendar</Button>
+              )}
+              mas={[
+                // La vista entera como imagen (2026-11-01): la semana, el mes, los tres días o el día que se está viendo.
+                !enLista && { etiqueta: 'Descargar como imagen', icono: <ImageOutlinedIcon fontSize="small" />, alPulsar: () => { descargarCalendario(imagen).catch((x) => setError(mensajeError(x))) } },
+                !enLista && { etiqueta: 'Copiar como imagen', icono: <ContentCopyIcon fontSize="small" />, alPulsar: () => { copiarCalendario(imagen).then(() => avisoBreve('Imagen copiada: péguela donde quiera enviarla.')).catch((x) => setError(mensajeError(x))) } },
+                // El ajuste a mano de las tarjetas con todo su texto (2026-12-13): quien prefiera la semana baja, la tiene.
+                !enLista && vista !== 'mes' && { etiqueta: completas ? 'Semana compacta (tarjetas bajas)' : 'Tarjetas con todo el texto', icono: completas ? <UnfoldLessIcon fontSize="small" /> : <UnfoldMoreIcon fontSize="small" />, alPulsar: () => ponerCompletas(!completas) },
+                { etiqueta: 'Ver en otro calendario (ICS)', icono: <CalendarMonthOutlinedIcon fontSize="small" />, alPulsar: () => setSuscribir(true) },
+                !soloLectura && { etiqueta: 'Importar un .ics', icono: <UploadFileOutlinedIcon fontSize="small" />, alPulsar: () => setImportar(true) },
+              ]}
+            >
+              {!enLista && (
+                <NavegarDias vista={vista} vistas={VISTAS_MENU} titulo={titulo} etiqueta="Vista del calendario" sinTitulo
+                  alMover={mover} alHoy={() => ir({ fecha: isoDia(new Date()) })} alVista={(v) => ir({ vista: v })} />
+              )}
+            </BarraModulo>
+          </Box>
+        </FranjaTitulo>
+        {/* Bajo la franja, más ligera: lo que espera confirmación (o la vuelta al calendario) y cómo se ve la rejilla. */}
+        {(lineaEspera || (!enLista && (vista !== 'mes' || conZoom))) && (
+        <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 1, rowGap: 0.5, mb: 1 }}>
+        {lineaEspera && (
           <ButtonBase
-            onClick={() => ir({ vista: enLista ? 'tres' : 'por_confirmar' })}
+            onClick={() => (ancho ? ocultarLista(false) : ir({ vista: enLista ? 'tres' : 'por_confirmar' }))}
+            title={ancho ? 'Mostrar la lista junto al calendario' : undefined}
             // Una línea, sin caja (2026-10-19): el punto dorado dice «por confirmar».
-            sx={{ display: 'flex', width: '100%', justifyContent: 'flex-start', alignItems: 'center', gap: 1, px: 0.5, py: 0.5, mb: 1, borderRadius: 1.5, color: enLista ? 'text.secondary' : 'text.primary' }}
+            sx={{ display: 'flex', flex: '1 1 220px', justifyContent: 'flex-start', alignItems: 'center', gap: 1, px: 0.5, py: 0.5, minHeight: 32, borderRadius: '10px', color: enLista ? 'text.secondary' : 'text.primary', '&:hover': { bgcolor: 'action.hover' } }}
           >
             {enLista ? <ChevronLeftIcon sx={{ fontSize: 20, color: 'text.secondary' }} /> : <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: PALETA.dorado, mx: 0.5 }} />}
-            <Typography sx={{ fontSize: 14, fontWeight: 600, flex: 1, textAlign: 'left' }}>
+            <Typography sx={{ fontSize: 14, fontWeight: 600, textAlign: 'left' }}>
               {enLista ? 'Volver al calendario' : `${porConfirmar} por confirmar${puestos(filtros) ? ' · con filtros' : ''}`}
             </Typography>
             {!enLista && <ChevronRightIcon sx={{ fontSize: 20, color: 'text.secondary' }} />}
           </ButtonBase>
         )}
+          <Box sx={{ flex: 1 }} />
+          {/* Qué cuentan las tarjetas: el lugar, los documentos y en qué van, lo que falta, las personas o la nota. El mes no lleva esa línea. */}
+          {!enLista && vista !== 'mes' && (
+            <>
+              <Tooltip title="Qué cuenta cada tarjeta del calendario">
+                <ButtonBase onClick={(e) => setAnclaModo(e.currentTarget)} aria-haspopup="menu" aria-label={`Las tarjetas muestran: ${MODOS_TARJETA.find((m) => m.id === modoTarjeta)?.nombre}`}
+                  sx={{ flexShrink: 0, height: 28, pl: 1, pr: 0.25, gap: 0.25, borderRadius: 1, fontSize: 13, fontFamily: 'inherit', color: 'text.secondary', whiteSpace: 'nowrap', '&:hover': { bgcolor: 'action.hover' } }}>
+                  {/* En un panel angosto de la vista dividida solo va el modo: el rótulo partía el título de las fechas. */}
+                  {window.innerWidth >= 1100 && <Box component="span" sx={{ mr: 0.5 }}>Tarjetas:</Box>}
+                  <Box component="span" sx={{ color: 'text.primary', fontWeight: 600 }}>{MODOS_TARJETA.find((m) => m.id === modoTarjeta)?.nombre}</Box>
+                  <KeyboardArrowDownIcon sx={{ fontSize: 16 }} />
+                </ButtonBase>
+              </Tooltip>
+              <Menu anchorEl={anclaModo} open={Boolean(anclaModo)} onClose={() => setAnclaModo(null)} MenuListProps={{ dense: true }}>
+                {MODOS_TARJETA.map((m) => (
+                  <MenuItem key={m.id} selected={m.id === modoTarjeta} onClick={() => ponerModo(m.id)}>
+                    <ListItemText primary={m.nombre} secondary={m.ayuda} primaryTypographyProps={{ fontSize: 14 }} secondaryTypographyProps={{ fontSize: 12 }} />
+                  </MenuItem>
+                ))}
+              </Menu>
+            </>
+          )}
+          {/* El zoom del calendario: achicar, el tamaño (un toque lo vuelve al 100 %) y agrandar. En el celular la semana es una lista: no lleva. */}
+          {!enLista && conZoom && (
+            <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
+              <Tooltip title="Achicar el calendario"><span><IconButton size="small" aria-label="Achicar el calendario" disabled={zoom === ZOOMS[0]} onClick={() => pasoZoom(-1)}><ZoomOutIcon fontSize="small" /></IconButton></span></Tooltip>
+              <Tooltip title="Tamaño del calendario (un toque: 100 %)">
+                <ButtonBase onClick={() => ponerZoom(1)} aria-label={`Tamaño del calendario: ${Math.round(zoom * 100)} %`} sx={{ fontSize: 12, color: 'text.secondary', minWidth: 40, height: 28, borderRadius: 1, fontVariantNumeric: 'tabular-nums' }}>{Math.round(zoom * 100)} %</ButtonBase>
+              </Tooltip>
+              <Tooltip title="Agrandar el calendario"><span><IconButton size="small" aria-label="Agrandar el calendario" disabled={zoom === ZOOMS[ZOOMS.length - 1]} onClick={() => pasoZoom(1)}><ZoomInIcon fontSize="small" /></IconButton></span></Tooltip>
+            </Box>
+          )}
+        </Box>
+        )}
+        {!enLista && !ancho && <HoyEnTinta lateral={false} alVerDia={(f) => ir({ vista: 'dia', fecha: f })} alAbrirEvento={abrirDeHoy} />}
         {enLista ? (
           // Abajo, el espacio del botón flotante del celular: no tapa la última tarjeta.
           <Box sx={{ pb: 9 }}>
             {lista}
           </Box>
         ) : (
-          <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: ancho && porConfirmar > 0 ? 'minmax(0, 1fr) 320px' : 'minmax(0, 1fr)', alignItems: 'start' }}>
+          <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: ancho ? 'minmax(0, 1fr) 320px' : 'minmax(0, 1fr)', alignItems: 'start' }}>
             <Box sx={{ minWidth: 0 }}>
 
               {cargando && <LinearProgress sx={{ mb: 1 }} />}
@@ -298,24 +500,35 @@ export default function Agenda() {
                 alAbrirTarea={(t) => setTarea(t.id)}
                 alNuevo={(f, h) => !soloLectura && setNuevo({ fecha: f, hora: h })}
                 alIrADia={(f) => ir({ vista: 'dia', fecha: f })}
+                completas={completas}
+                zoom={zoom}
+                tarjeta={modoTarjeta}
                 alMover={soloLectura ? undefined : reprogramarArrastrada}
               />
-              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1.5, mt: 1.5 }}>
-                {Object.entries(NOMBRE_TIPO).map(([k, v]) => (
-                  <Box key={k} sx={{ display: 'flex', alignItems: 'center', gap: 0.5, fontSize: 12, color: 'text.secondary' }}>
+              {/* La leyenda (2026-12-13): solo los tipos que se ven en estos días, y cómo se lee cada estado. */}
+              <Box sx={{ display: 'flex', flexWrap: 'wrap', columnGap: 1.5, rowGap: 0.5, mt: 1.5, px: 0.5, fontSize: 12, color: 'text.secondary' }}>
+                {Object.entries(NOMBRE_TIPO).filter(([k]) => visibles.some((e) => e.tipo === k)).map(([k, v]) => (
+                  <Box key={k} sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
                     <Box sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: FONDO_TIPO[k], border: `1.5px solid ${COLOR_TIPO[k]}` }} />{v}
                   </Box>
                 ))}
                 {hayPropuestas && (
-                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, fontSize: 12, color: 'text.secondary' }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
                     <Box sx={{ width: 18, height: 11, borderRadius: 1, bgcolor: 'background.paper', border: `1.5px solid color-mix(in srgb, ${PALETA.texto} 55%, ${PALETA.superficie})` }} />Por confirmar
+                  </Box>
+                )}
+                {visibles.some((e) => e.estado === 'suspendido' || e.estado === 'cancelado') && (
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                    <Box component="span" sx={{ textDecoration: 'line-through', opacity: 0.7 }}>Abc</Box>Suspendida o cancelada
                   </Box>
                 )}
               </Box>
             </Box>
-            {ancho && porConfirmar > 0 && (
-              <Box sx={{ position: 'sticky', top: 12, maxHeight: 'calc(100dvh - 120px)', overflowY: 'auto' }}>
-                {lista}
+            {/* Al lado del calendario: el día de hoy en tinta y, debajo, lo que espera confirmación. */}
+            {ancho && (
+              <Box sx={{ position: 'sticky', top: 12, maxHeight: 'calc(100dvh - 120px)', overflowY: 'auto', display: 'grid', gap: 2, alignContent: 'start', scrollbarWidth: 'thin' }}>
+                <HoyEnTinta lateral alVerDia={(f) => ir({ vista: 'dia', fecha: f })} alAbrirEvento={abrirDeHoy} />
+                {alLado && lista}
               </Box>
             )}
           </Box>

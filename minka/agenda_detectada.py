@@ -162,6 +162,8 @@ def tipo_de(frase: str) -> str:
         return "comision"
     if re.search(r"\b(?:en el|en este|en nuestro) despacho\b", f):
         return "despacho"
+    if re.search(r"\bsemana de representacion\b", f):
+        return "semana_representacion"   # «…durante la Semana de Representación» (2026-12-11): su tema del chat es el suyo
     return "externa"
 
 

@@ -22,6 +22,7 @@ import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined'
 import { Link as RouterLink } from 'react-router'
 import { PALETA, VisorPdf } from '@qillqa/tiqsi'
 import { pdfDeVinculo, rutaVinculo, vinculoRetirado } from './calendario'
+import { Situacion } from './TarjetaRapida'
 import type { Vinculo } from './tipos'
 
 /** Los vínculos que se pueden leer aquí (los que son un archivo). */
@@ -63,6 +64,7 @@ export default function VisorVinculos({ vinculos, elegido, alElegir, alCerrar, a
       <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.5 }}>
         <Typography variant="caption" sx={{ flex: 1, minWidth: 0, color: 'text.secondary', overflowWrap: 'anywhere' }}>
           {v ? v.texto : 'Nada vinculado que leer aquí.'}
+          {v?.situacion && <>{' · '}<Situacion de={v.situacion} /></>}
           {ruteo && (
             <>
               {' · '}
@@ -90,7 +92,7 @@ export default function VisorVinculos({ vinculos, elegido, alElegir, alCerrar, a
       )}
       <Box sx={{ flex: 1, minHeight: 0, border: retirado || !ruta ? '1px solid' : 'none', borderColor: 'divider', borderRadius: 1, bgcolor: retirado || !ruta ? PALETA.superficieTenue : undefined, display: 'flex' }}>
         {ruta
-          ? <Box sx={{ flex: 1, minWidth: 0 }}><VisorPdf ruta={ruta} nombre={nombreArchivo(v!.texto)} alto="100%" /></Box>
+          ? <Box sx={{ flex: 1, minWidth: 0, minHeight: 0 }}><VisorPdf ruta={ruta} nombre={nombreArchivo(v!.texto)} alto="100%" /></Box>
           : retirado === 'papelera'
             ? <Explicacion>Este documento está en la papelera, así que su archivo ya no se abre desde aquí. Se puede restaurar en su módulo; mientras tanto, la actividad conserva el vínculo.</Explicacion>
             : retirado === 'eliminado'

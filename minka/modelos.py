@@ -169,6 +169,10 @@ class EventoAgenda(BaseMinka):
     # con su etiqueta, al lado de lo confirmado. Solo se mira mientras está por confirmar (`agenda_reglas.POR_CONFIRMAR`);
     # la programación, los recordatorios, los choques y el ICS siguen viendo solo lo confirmado.
     puesta_en_calendario: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    # Reservado (2026-12-09, Edison: «que no mandes mensajes a Telegram hasta que yo active a público»): solo lo ven
+    # quien lo creó y su responsable, y NO sale ningún aviso (chat, Telegram, recordatorios) mientras lo esté.
+    # Publicarlo (`privado` a false) lo anuncia por primera vez, como si se acabara de crear.
+    privado: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     # Quién lo cambió por última vez (2026-10-18): la ficha lo dice en una línea tenue.
     actualizado_por: Mapped[int | None] = mapped_column(Integer, nullable=True)
 

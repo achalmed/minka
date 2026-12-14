@@ -115,3 +115,18 @@ test('un toque sin moverse abre «Agendar»; un desplazamiento con el dedo, no',
   assert.equal(esToque({ x: 100, y: 200 }, { x: 108, y: 206 }), false) // 10 px justos ya no es toque
   assert.equal(esToque(null, { x: 0, y: 0 }), false) // se canceló (el navegador tomó el gesto)
 })
+
+test('líneas de un texto y alto de la hora con que todo se lee', async () => {
+  const { lineasDeTexto, altoHoraLeible } = await import('../src/componentes/tareas/calendario.ts')
+  assert.equal(lineasDeTexto('Reunión', 100), 1)
+  // 14 letras por línea: «Reunión con la» · «Dirección» · «Regional de» · «Educación»
+  assert.equal(lineasDeTexto('Reunión con la Dirección Regional de Educación', 100), 4)
+  // Una palabra más larga que la línea se parte.
+  assert.equal(lineasDeTexto('Interinstitucionalmente', 70), 3)
+  // Sin bloques, o con bloques holgados, la hora de siempre.
+  assert.equal(altoHoraLeible([]), 48)
+  assert.equal(altoHoraLeible([{ minutos: 120, lineas: 3 }]), 48)
+  // Una hora con seis líneas pide 108 px; media hora con seis, el tope.
+  assert.equal(altoHoraLeible([{ minutos: 60, lineas: 6 }]), 108)
+  assert.equal(altoHoraLeible([{ minutos: 30, lineas: 6 }]), 168)
+})

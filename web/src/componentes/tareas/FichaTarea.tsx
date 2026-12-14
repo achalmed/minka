@@ -5,6 +5,9 @@
  * dedo, «⋮ Mover a…» (cada vista da sus destinos).
  * Tarea o agenda, de un vistazo (2026-11-24, Edison): una tarea lleva su círculo, que la marca hecha de un toque; una reunión o
  * un evento, el calendario, su rótulo y la fecha y hora resaltadas, como en la Agenda.
+ * 2026-12-13 (Edison, con tableros de ejemplo a la vista): al arrastrarla va un poco inclinada y deja en su sitio un hueco
+ * punteado; entra a la pantalla tras la anterior y se levanta al pasar el cursor; su plazo se lee («vence mañana») y solo
+ * lo vencido y lo próximo llevan color.
  */
 import { useState, type DragEvent } from 'react'
 import Box from '@mui/material/Box'
@@ -19,11 +22,10 @@ import EventOutlinedIcon from '@mui/icons-material/EventOutlined'
 import ChecklistIcon from '@mui/icons-material/Checklist'
 import LinkIcon from '@mui/icons-material/Link'
 import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined'
-import { PALETA } from '@qillqa/tiqsi'
+import { PALETA, entrada, imagenInclinada } from '@qillqa/tiqsi'
 import { iniciales, nombreDePila } from './apoyo'
-import { isoDia, textoPlazo } from './calendario'
 import { colorCuadrante, cuadranteDeTarea, fondoCuadrante, nombreCuadrante } from './coloresTarea'
-import { CirculoHecha, useHecha } from './FilaTarea'
+import { CirculoHecha, colorTramo, plazoEscrito, useHecha } from './FilaTarea'
 import { esAutomatica, esDeAgenda, partesTitulo } from './organizar'
 import type { Tarea } from './tipos'
 
@@ -31,13 +33,19 @@ export interface DestinoTarea { clave: string; nombre: string; color: string; al
 
 const DATO = { display: 'inline-flex', alignItems: 'center', gap: 0.25 } as const
 
-export default function FichaTarea({ t, alAbrir, destinos, arrastrable, alArrastrar, conPrioridad = false, conEtiquetas = false }: {
+export default function FichaTarea({ t, alAbrir, destinos, arrastrable, alArrastrar, alSoltar, arrastrada = false, orden, conPrioridad = false, conEtiquetas = false }: {
   t: Tarea
   alAbrir: () => void
   /** Adónde se mueve con «⋮» (vacío = solo lectura). */
   destinos: DestinoTarea[]
   arrastrable: boolean
   alArrastrar: (e: DragEvent) => void
+  /** El arrastre terminó (se soltó o se canceló con Esc). */
+  alSoltar?: () => void
+  /** Es la que se está arrastrando: en su sitio queda el hueco. */
+  arrastrada?: boolean
+  /** Su lugar en la columna: las tarjetas entran una tras otra. */
+  orden?: number
   /** Escribe la prioridad (en el Tablero; en la Matriz ya la dice el cuadrante). */
   conPrioridad?: boolean
   conEtiquetas?: boolean
@@ -50,31 +58,39 @@ export default function FichaTarea({ t, alAbrir, destinos, arrastrable, alArrast
   const color = colorCuadrante(c)
   const { que, asunto } = partesTitulo(t.titulo)
   const hechos = t.checklist.filter((x) => x.hecha).length
+  const plazo = plazoEscrito(t)
   return (
+    // La entrada va en la caja de fuera: su animación deja fijos la opacidad y el desplazamiento, y dentro la tarjeta
+    // tiene que poder atenuarse, vaciarse al arrastrarla y levantarse al pasar el cursor.
+    <Box sx={{ minWidth: 0, ...(orden === undefined ? {} : entrada(orden)) }}>
     <Box
       draggable={arrastrable}
-      onDragStart={arrastrable ? alArrastrar : undefined}
+      onDragStart={arrastrable ? (e) => { alArrastrar(e); imagenInclinada(e) } : undefined}
+      onDragEnd={alSoltar}
       data-tarea={t.id}
       sx={{
-        position: 'relative', display: 'flex', alignItems: 'flex-start', borderRadius: 2, cursor: arrastrable ? 'grab' : 'default', opacity: hecha ? 0.65 : 1,
+        position: 'relative', display: 'flex', alignItems: 'flex-start', borderRadius: '16px', cursor: arrastrable ? 'grab' : 'default', opacity: hecha ? 0.65 : 1,
         bgcolor: auto ? `color-mix(in srgb, ${fondoCuadrante(c)} 55%, ${PALETA.superficie})` : fondoCuadrante(c),
-        transition: 'box-shadow .15s', '&:hover': { boxShadow: PALETA.sombra, opacity: 1 },
+        transition: 'box-shadow 180ms, transform 180ms, opacity 120ms', '&:hover': { boxShadow: PALETA.sombra, opacity: 1, transform: 'translateY(-1px)' },
+        '@media (prefers-reduced-motion: reduce)': { transition: 'none', '&:hover': { transform: 'none' } },
+        // El hueco que deja la tarjeta mientras viaja: su mismo tamaño, vacío y con borde punteado.
+        ...(arrastrada ? { bgcolor: 'transparent', outline: `1.5px dashed color-mix(in srgb, ${PALETA.texto} 32%, transparent)`, outlineOffset: -1, boxShadow: 'none', '& > *': { visibility: 'hidden' }, '&:hover': {} } : {}),
       }}
     >
       {/* El círculo, del color del cuadrante y sobre blanco: el borde tenue de la lista se perdía en el pastel. */}
-      <Box sx={{ flexShrink: 0, pl: 1, pt: 0.85, ...(hecha ? {} : { '& .MuiIconButton-root': { borderColor: color, bgcolor: PALETA.superficie } }) }}>
+      <Box sx={{ flexShrink: 0, pl: 1.25, pt: 0.95, ...(hecha ? {} : { '& .MuiIconButton-root': { borderColor: color, bgcolor: PALETA.superficie } }) }}>
         {agenda
           ? <Box aria-hidden sx={{ width: 24, height: 24, borderRadius: 1.25, display: 'grid', placeItems: 'center', bgcolor: PALETA.superficie, color }}><CalendarMonthOutlinedIcon sx={{ fontSize: 16 }} /></Box>
           : <CirculoHecha t={t} hecha={hecha} alternar={alternar} soloLectura={destinos.length === 0} />}
       </Box>
-      <ButtonBase onClick={alAbrir} title={t.titulo} sx={{ display: 'block', flex: 1, minWidth: 0, textAlign: 'left', pl: 1, py: 1, pr: destinos.length ? 4 : 1.25, borderRadius: 2 }}>
+      <ButtonBase onClick={alAbrir} title={t.titulo} sx={{ display: 'block', flex: 1, minWidth: 0, textAlign: 'left', pl: 1, py: 1.1, pr: destinos.length ? 4 : 1.5, borderRadius: '16px' }}>
         {agenda && <Typography sx={{ fontSize: 11, fontWeight: 700, letterSpacing: 0.3, lineHeight: 1.3, textTransform: 'uppercase', color }}>Reunión o evento</Typography>}
-        <Typography sx={{ fontSize: 13, fontWeight: 600, lineHeight: 1.35, color: PALETA.texto, overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden', textDecoration: hecha ? 'line-through' : 'none' }}>{que}</Typography>
+        <Typography sx={{ fontSize: 13, fontWeight: 600, lineHeight: 1.35, color: PALETA.texto, overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden', textDecoration: 'line-through', textDecorationColor: hecha ? 'currentColor' : 'transparent', transition: 'text-decoration-color 180ms', '@media (prefers-reduced-motion: reduce)': { transition: 'none' } }}>{que}</Typography>
         {asunto && <Typography sx={{ fontSize: 12, lineHeight: 1.4, mt: 0.25, color: PALETA.textoSecundario, overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{asunto}</Typography>}
         <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 1, rowGap: 0.25, mt: 0.6, fontSize: 12, color: PALETA.textoSecundario }}>
-          {t.vence_fecha && (
-            <Box component="span" sx={{ ...DATO, color: t.vencida && !hecha ? PALETA.error : color, fontWeight: agenda ? 700 : 600, ...(agenda ? { bgcolor: PALETA.superficie, borderRadius: 1, px: 0.6, lineHeight: '20px' } : {}) }}>
-              <EventOutlinedIcon sx={{ fontSize: 13 }} />{textoPlazo(t.vence_fecha, t.vence_hora, isoDia(new Date()))}
+          {plazo && (
+            <Box component="span" sx={{ ...DATO, color: hecha ? 'inherit' : agenda ? color : plazo.tramo === 'al_dia' ? PALETA.textoSecundario : colorTramo(plazo.tramo), fontWeight: agenda ? 700 : plazo.tramo === 'al_dia' || hecha ? 400 : 600, ...(agenda ? { bgcolor: PALETA.superficie, borderRadius: 1, px: 0.6, lineHeight: '20px' } : {}) }}>
+              <EventOutlinedIcon sx={{ fontSize: 13 }} />{plazo.texto}
             </Box>
           )}
           {t.pasada && !hecha && <Box component="span">ya pasó</Box>}
@@ -108,6 +124,7 @@ export default function FichaTarea({ t, alAbrir, destinos, arrastrable, alArrast
           </Menu>
         </>
       )}
+    </Box>
     </Box>
   )
 }

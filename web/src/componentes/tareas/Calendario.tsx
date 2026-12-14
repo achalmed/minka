@@ -7,8 +7,11 @@
  * marcan su día (número en rojo y su nombre); las fechas cívicas, solo su nombre. En día, tres días y semana,
  * una tarjeta se arrastra a otra hora u otro día (2026-11-01). Lo por confirmar que se puso en el calendario
  * (2026-11-24) va hueco (contorno de tinta, sin relleno) y con la etiqueta «Por confirmar»; se arrastra y se decide igual.
+ * 2026-12-13 (Edison: la semana leída de un vistazo): el día de hoy lleva su número en un círculo de tinta y su columna un
+ * velo; la línea de la hora actual tiene su punto y avanza sola cada minuto; una actividad suspendida, cancelada o ya
+ * realizada lo dice con su palabra en la línea tenue del bloque, sin tener que abrirla.
  */
-import { useEffect, useRef, useState, type PointerEvent as PointerEventReact } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as PointerEventReact } from 'react'
 import Box from '@mui/material/Box'
 import ButtonBase from '@mui/material/ButtonBase'
 import IconButton from '@mui/material/IconButton'
@@ -21,19 +24,23 @@ import AddIcon from '@mui/icons-material/Add'
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline'
 import RadioButtonUncheckedIcon from '@mui/icons-material/RadioButtonUnchecked'
 import { PALETA } from '@qillqa/tiqsi'
-import { DIAS_CORTOS, PASO_ARRASTRE, carriles, esToque, cuadriculaMes, diaSemana, diasDeLaSemana, esDeFranja, horaDe, isoDia, moverEvento, posicionEnDia, tituloDia, tramos, tresDias } from './calendario'
+import { DIAS_CORTOS, PASO_ARRASTRE, altoHoraLeible, carriles, esToque, cuadriculaMes, diaSemana, diasDeLaSemana, esDeFranja, horaDe, isoDia, lineasDeTexto, moverEvento, posicionEnDia, tituloDia, tramos, tresDias } from './calendario'
 import MarcaCruce from './MarcaCruce'
 import { EtiquetaPorConfirmar } from './AccionesSolicitud'
 import { nombreDePila } from './apoyo'
 import { tituloAgenda } from './rotuloAgenda'
 import { COLOR_TIPO, FONDO_TIPO, NOMBRE_TIPO, type EventoAgenda, type Feriado, type Tarea } from './tipos'
+import { detalleSegun, puntosSegun, type ModoTarjeta } from './tarjetaModo'
+import { PuntoSituacion } from './TarjetaRapida'
 
 export type VistaCalendario = 'mes' | 'semana' | 'tres' | 'dia'
 
 const HORA_INI = 7
 const HORA_FIN = 22
 const ALTO_HORA = 48
-const minAPx = (m: number) => (m / 60) * ALTO_HORA
+/** Una hora en la que nadie tiene nada, y el peso de un día sin nada frente a uno con actividades (2026-12-13). */
+const ALTO_HORA_VACIA = 24
+const PESO_DIA_VACIO = 0.45
 
 interface Props {
   vista: VistaCalendario
@@ -48,13 +55,19 @@ interface Props {
   alIrADia: (fecha: string) => void
   /** Arrastrar una tarjeta de día, semana o tres días a otra hora u otro día (2026-11-01). Sin él, no se arrastra. */
   alMover?: (e: EventoAgenda, inicio: Date, fin: Date | null) => Promise<void>
+  /** Tarjetas con todo su texto (por omisión): la hora crece lo que haga falta. Con `false`, la hora de 48 px de siempre. */
+  completas?: boolean
+  /** El tamaño de todo el calendario (letra, tarjetas, horas): 1 = normal; 0.7 = al 70 %. */
+  zoom?: number
+  /** Qué cuenta la línea tenue de cada tarjeta (tarjetaModo.ts): el lugar, los documentos, lo que falta, las personas o la nota. */
+  tarjeta?: ModoTarjeta
 }
 
 /** Se arrastra un evento único con hora: una serie se mueve desde su formulario (moverla de aquí correría toda la serie). */
 const sePuedeMover = (e: EventoAgenda) => !e.recurrencia && !e.todo_el_dia
 
 /** La tarjeta que se está arrastrando: dónde la tomó el puntero y cuánto se ha corrido (en días y minutos). */
-interface Arrastre { clave: string; x: number; y: number; ancho: number; columna: number; activo: boolean; dias: number; minutos: number; guardando: boolean }
+interface Arrastre { clave: string; x: number; y: number; desde: number; columna: number; activo: boolean; dias: number; minutos: number; guardando: boolean }
 
 const eventosDelDia = (eventos: EventoAgenda[], dia: string) =>
   eventos.filter((e) => {
@@ -80,6 +93,35 @@ function NombresFeriado({ fs }: { fs?: Feriado[] }) {
   )
 }
 
+/** El estado que conviene leer sin abrir la actividad (lo confirmado es lo normal y no se dice; lo por confirmar lleva su etiqueta). */
+const PALABRA_ESTADO: Record<string, string> = { suspendido: 'Suspendida', cancelado: 'Cancelada', realizado: 'Realizada' }
+/** La línea tenue de un bloque: su estado si no es el normal, el lugar y si coincide con otro; sin nada de eso, el tipo. */
+const detalleDe = (e: EventoAgenda, modo: ModoTarjeta = 'lugar') => detalleSegun(e, modo, [PALABRA_ESTADO[e.estado], e.lugar, e.choque ? 'coincide con otro' : ''].filter(Boolean).join(' · ') || (NOMBRE_TIPO[e.tipo] ?? ''))
+/** Un punto por documento vinculado, en el tono de su situación (modo «Documentos»). */
+function Puntos({ de }: { de: ReturnType<typeof puntosSegun> }) {
+  if (de.length === 0) return null
+  return <Box component="span" sx={{ display: 'inline-flex', gap: '3px', mr: 0.5, verticalAlign: 'middle' }}>{de.map((s, i) => <PuntoSituacion key={i} clave={s.clave} />)}</Box>
+}
+/** El minuto del día en que estamos, al día: la línea de la hora actual avanza sin recargar. */
+function useMinutoActual(): Date {
+  const [ahora, setAhora] = useState(() => new Date())
+  useEffect(() => {
+    const t = window.setInterval(() => setAhora(new Date()), 60_000)
+    return () => window.clearInterval(t)
+  }, [])
+  return ahora
+}
+/** Las líneas que un bloque necesita para leerse entero en `ancho` px de texto: título, hora y detalle. */
+function lineasDe(e: EventoAgenda, ancho: number, modo: ModoTarjeta = 'lugar'): { titulo: number; hora: number; detalle: number } {
+  // Los puntos del modo «Documentos» ocupan sitio delante del texto: se cuentan como letras.
+  const detalle = '●'.repeat(puntosSegun(e, modo).length) + detalleDe(e, modo)
+  return {
+    titulo: lineasDeTexto(tituloAgenda(e.titulo), ancho - (e.recurrencia ? 14 : 0), 7.2),
+    hora: lineasDeTexto(e.fin ? '00:00–00:00' : '00:00', ancho, 6.6),
+    detalle: detalle ? lineasDeTexto(detalle, ancho, 6.4) : 0,
+  }
+}
+
 const tachado = (e: EventoAgenda) => e.estado === 'cancelado' || e.estado === 'suspendido'
 /** Por confirmar (puesto en el calendario por quien lleva la agenda, 2026-11-24): hueco y con su etiqueta. */
 const propuesto = (e: EventoAgenda) => e.estado === 'propuesto'
@@ -91,7 +133,7 @@ export const hueco = () => ({
   border: `1.5px solid color-mix(in srgb, ${PALETA.texto} 55%, ${PALETA.superficie})`,
 })
 
-function Pastilla({ e, alAbrir, compacta, entera, columnaCruce }: { e: EventoAgenda; alAbrir: () => void; compacta?: boolean; entera?: boolean; columnaCruce?: boolean }) {
+function Pastilla({ e, alAbrir, compacta, entera, columnaCruce, modo = 'lugar' }: { e: EventoAgenda; alAbrir: () => void; compacta?: boolean; entera?: boolean; columnaCruce?: boolean; modo?: ModoTarjeta }) {
   const color = COLOR_TIPO[e.tipo] ?? PALETA.textoTenue
   const fondo = FONDO_TIPO[e.tipo] ?? PALETA.superficieMedia
   // `entera` (la semana del celular, 2026-10-19): el título completo en varias líneas, la hora de
@@ -104,14 +146,14 @@ function Pastilla({ e, alAbrir, compacta, entera, columnaCruce }: { e: EventoAge
         onClick={(ev) => { ev.stopPropagation(); alAbrir() }}
         sx={{
           display: 'flex', alignItems: 'flex-start', gap: 1.5, width: '100%', justifyContent: 'flex-start', textAlign: 'left',
-          px: 0.5, py: 0.75, borderRadius: 1.5, textDecoration: tachado(e) ? 'line-through' : 'none', opacity: tachado(e) ? 0.6 : 1,
+          px: 0.5, py: 0.75, borderRadius: 1.5, opacity: tachado(e) ? 0.6 : 1,
           ...(propuesto(e) ? hueco() : {}),
           '&:hover': { bgcolor: 'action.hover' },
         }}
       >
         {/* Título primero y la hora debajo (Edison, 2026-10-19 por la tarde). */}
         <Box sx={{ minWidth: 0, flex: 1 }}>
-          <Typography sx={{ fontSize: 14, lineHeight: 1.35, overflowWrap: 'anywhere', color: 'text.primary' }}>
+          <Typography sx={{ fontSize: 14, lineHeight: 1.35, overflowWrap: 'anywhere', color: 'text.primary', textDecoration: tachado(e) ? 'line-through' : 'none' }}>
             {tituloAgenda(e.titulo)}{propuesto(e) && <>{' '}<EtiquetaPorConfirmar /></>}
           </Typography>
           {/* Columnas fijas (Edison, 2026-10-19: «alineadas en la misma columna sin moverse»): la hora,
@@ -119,7 +161,8 @@ function Pastilla({ e, alAbrir, compacta, entera, columnaCruce }: { e: EventoAge
           <Typography variant="caption" component="div" sx={{ display: 'grid', gridTemplateColumns: columnaCruce ? '88px 46px minmax(0, 1fr)' : '88px minmax(0, 1fr)', columnGap: 0.75, alignItems: 'start', lineHeight: 1.3, mt: 0.15, color: 'text.secondary' }}>
             <Box component="span" sx={{ fontWeight: 700, whiteSpace: 'nowrap', color: propuesto(e) ? PALETA.textoSecundario : color }}>{e.todo_el_dia ? 'Todo el día' : `${horaDe(e.inicio)}${e.fin ? `–${horaDe(e.fin)}` : ''}`}</Box>
             {columnaCruce && <Box component="span">{e.choque && <MarcaCruce />}</Box>}
-            <Box component="span" sx={{ overflowWrap: 'anywhere' }}>{e.lugar}</Box>
+            {/* El estado que no es el normal, con su palabra (el tachado solo va en el título). */}
+            <Box component="span" sx={{ overflowWrap: 'anywhere' }}>{modo === 'lugar' ? [PALABRA_ESTADO[e.estado], e.lugar].filter(Boolean).join(' · ') : <><Puntos de={puntosSegun(e, modo)} />{detalleDe(e, modo)}</>}</Box>
           </Typography>
         </Box>
       </ButtonBase>
@@ -193,6 +236,9 @@ function PastillaTarea({ t, alAbrir, conResponsable }: { t: Tarea; alAbrir: () =
   )
 }
 
+/** La rejilla va en una ficha del mosaico (2026-12-13): el mismo radio grande de `FICHA`. */
+const RADIO_REJILLA = { xs: '20px', sm: '24px' } as const
+
 function Mes({ fecha, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea, alNuevo, alIrADia }: Omit<Props, 'vista'>) {
   const tema = useTheme()
   const celular = useMediaQuery(tema.breakpoints.down('sm'))
@@ -200,7 +246,7 @@ function Mes({ fecha, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea, al
   const dias = cuadriculaMes(fecha)
   const mes = fecha.getMonth()
   return (
-    <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, overflow: 'hidden', bgcolor: 'background.paper' }}>
+    <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: RADIO_REJILLA, overflow: 'hidden', bgcolor: 'background.paper' }}>
       <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', borderBottom: '1px solid', borderColor: 'divider', bgcolor: PALETA.superficieTenue }}>
         {DIAS_CORTOS.map((d) => <Typography key={d} variant="caption" sx={{ textAlign: 'center', py: 0.5, color: 'text.secondary', textTransform: 'uppercase', fontSize: 11 }}>{d}</Typography>)}
       </Box>
@@ -282,11 +328,81 @@ function Mes({ fecha, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea, al
 }
 
 /** Columnas de horas (semana o día) con los eventos posicionados. */
-function Columnas({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea, alNuevo, alIrADia, alMover }: Omit<Props, 'vista' | 'fecha'> & { dias: Date[] }) {
+function Columnas({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea, alNuevo, alIrADia, alMover, completas = true, zoom = 1, tarjeta: modo = 'lugar' }: Omit<Props, 'vista' | 'fecha'> & { dias: Date[] }) {
   const hoy = isoDia(new Date())
   const horas = Array.from({ length: HORA_FIN - HORA_INI }, (_, i) => HORA_INI + i)
-  const ahora = new Date()
+  const ahora = useMinutoActual()
   const minutoAhora = ahora.getHours() * 60 + ahora.getMinutes() - HORA_INI * 60
+  // Todo el texto a la vista (2026-12-13, Edison, con la semana en un cuarto de la vista dividida: «si no muestra todo no
+  // sirve de nada, y toma tiempo estar abriendo cada tarjeta»): se mide el ancho de una columna y la hora crece hasta
+  // que el bloque más apretado muestra título, hora y lugar completos. La proporción entre bloques no cambia.
+  const rejilla = useRef<HTMLDivElement | null>(null)
+  const marco = useRef<HTMLDivElement | null>(null)
+  const [anchoDias, setAnchoDias] = useState(0)
+  useLayoutEffect(() => {
+    const el = rejilla.current
+    if (!el) return
+    // Con zoom, el ancho se toma del marco de fuera (que no lo lleva) y se pasa a las medidas de dentro: así no depende
+    // de cómo cada navegador informa el tamaño de lo ampliado.
+    const medir = () => {
+      const fuera = marco.current
+      const parte = fuera ? el.getBoundingClientRect().width / (fuera.getBoundingClientRect().width || 1) : 1
+      const ancho = fuera ? (fuera.clientWidth * parte) / zoom : el.clientWidth
+      setAnchoDias(Math.max(0, ancho - 44))
+    }
+    medir()
+    const ro = new ResizeObserver(medir)
+    ro.observe(el)
+    if (marco.current) ro.observe(marco.current)
+    return () => ro.disconnect()
+  }, [dias.length, zoom])
+  const porDia = dias.map((d) => {
+    const iso = isoDia(d)
+    return carriles(eventosDelDia(eventos, iso).filter((e) => !esDeFranja(e))).map((b) => ({ ...b, ...posicionEnDia(b.ev.inicio, b.ev.fin, iso, HORA_INI, HORA_FIN) }))
+  })
+  // El espacio, para lo agendado (2026-12-13, Edison: «que las filas y columnas sin agenda sean más cortas»): un día sin
+  // actividades ni tareas pesa menos de la mitad que uno con ellas, y una hora en la que nadie tiene nada mide la mitad.
+  const pesos = dias.map((d, i) => (dias.length === 1 || porDia[i].length > 0 || tareas.some((t) => t.vence_fecha === isoDia(d)) ? 1 : PESO_DIA_VACIO))
+  const pesoTotal = pesos.reduce((a, b) => a + b, 0)
+  const columnasRejilla = `44px ${pesos.map((w) => `minmax(0, ${w}fr)`).join(' ')}`
+  const anchoDe = (columna: number) => (anchoDias * pesos[columna]) / pesoTotal
+  const inicioDe = (columna: number) => pesos.slice(0, columna).reduce((a, w) => a + (anchoDias * w) / pesoTotal, 0)
+  /** El ancho del texto de un bloque: su parte de la columna menos márgenes, relleno y contorno. */
+  const anchoTexto = (columna: number, ancho: number, de: number) => (anchoDe(columna) * ancho) / de - 19
+  const medido = completas && anchoDias > 0
+  const altoHora = medido
+    // Un carril de menos de 60 px (tres o más actividades a la misma hora en una columna angosta) no se lee con ninguna
+    // altura: no estira la semana; para esos queda el toque.
+    ? altoHoraLeible(porDia.flatMap((bloques, i) => bloques.filter(({ ancho, de }) => anchoTexto(i, ancho, de) >= 60).map(({ ev, ancho, de, alto }) => {
+        const n = lineasDe(ev, anchoTexto(i, ancho, de), modo)
+        return { minutos: alto, lineas: n.titulo + n.hora + n.detalle + (propuesto(ev) ? 1.25 : 0) }
+      })), ALTO_HORA)
+    : ALTO_HORA
+  // El alto de cada hora y dónde empieza: con horas de dos medidas, la posición de un minuto ya no es una regla de tres.
+  const altos = horas.map((_, i) => (porDia.some((bloques) => bloques.some((b) => b.desde < (i + 1) * 60 && b.desde + b.alto > i * 60)) ? altoHora : ALTO_HORA_VACIA))
+  const tope = altos.reduce((a, b) => a + b, 0)
+  /** Dónde cae un minuto de la franja (px desde arriba) y, al revés, qué minuto hay en una posición. */
+  const minAPx = (m: number) => {
+    const mm = Math.max(0, Math.min(horas.length * 60, m))
+    const h = Math.min(horas.length - 1, Math.floor(mm / 60))
+    return altos.slice(0, h).reduce((a, b) => a + b, 0) + ((mm - h * 60) / 60) * altos[h]
+  }
+  const pxAMin = (y: number) => {
+    let resto = Math.max(0, Math.min(tope, y))
+    for (let h = 0; h < altos.length; h++) {
+      if (resto <= altos[h]) return h * 60 + (resto / altos[h]) * 60
+      resto -= altos[h]
+    }
+    return horas.length * 60
+  }
+  // Con horas más altas, la primera actividad de la semana puede quedar fuera de la vista: al abrir la semana (y al
+  // cambiar la escala) el cuerpo se desplaza hasta media hora antes de ella.
+  const cuerpo = useRef<HTMLDivElement | null>(null)
+  const primerMinuto = porDia.reduce((m, bloques) => bloques.reduce((n, b) => Math.min(n, b.desde), m), Infinity)
+  const primerDia = isoDia(dias[0])
+  useLayoutEffect(() => {
+    if (cuerpo.current && Number.isFinite(primerMinuto)) cuerpo.current.scrollTop = minAPx(primerMinuto - 30)
+  }, [primerDia, dias.length, altoHora, primerMinuto, tope])
   // Arrastrar para reprogramar (2026-11-01): se toma la tarjeta, se corre a otra hora (de 15 en 15 minutos) o a otra
   // columna y, al soltarla, se guarda con «reprogramar». Un toque sin moverse sigue abriendo la tarjeta; Esc cancela.
   const [arrastre, setArrastre] = useState<Arrastre | null>(null)
@@ -299,20 +415,23 @@ function Columnas({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea
     window.addEventListener('keydown', alTecla)
     return () => window.removeEventListener('keydown', alTecla)
   }, [arrastre?.activo, arrastre?.guardando])
-  const tomar = (ev: PointerEventReact<HTMLElement>, e: EventoAgenda, columna: number) => {
+  const tomar = (ev: PointerEventReact<HTMLElement>, e: EventoAgenda, columna: number, desde: number) => {
     if (!alMover || !sePuedeMover(e) || ev.button !== 0 || ev.pointerType === 'touch' || arrastre?.guardando) return
-    const ancho = ev.currentTarget.parentElement?.getBoundingClientRect().width ?? 0
     ev.currentTarget.setPointerCapture(ev.pointerId)
-    setArrastre({ clave: e.clave ?? String(e.id), x: ev.clientX, y: ev.clientY, ancho, columna, activo: false, dias: 0, minutos: 0, guardando: false })
+    setArrastre({ clave: e.clave ?? String(e.id), x: ev.clientX, y: ev.clientY, desde, columna, activo: false, dias: 0, minutos: 0, guardando: false })
   }
   const correr = (ev: PointerEventReact<HTMLElement>) => {
     if (!arrastre || arrastre.guardando) return
     const dx = ev.clientX - arrastre.x
     const dy = ev.clientY - arrastre.y
     if (!arrastre.activo && Math.hypot(dx, dy) < 6) return
-    const d = arrastre.ancho ? Math.round(dx / arrastre.ancho) : 0
-    const diasCorridos = Math.max(-arrastre.columna, Math.min(dias.length - 1 - arrastre.columna, d))
-    const minutos = Math.round(((dy / ALTO_HORA) * 60) / PASO_ARRASTRE) * PASO_ARRASTRE
+    // El puntero se mueve en píxeles de pantalla; la rejilla, en los del zoom. La columna de destino es la que queda
+    // bajo el centro de la tarjeta, y los minutos, los que hay entre su sitio y donde quedó (las horas no miden igual).
+    const centro = inicioDe(arrastre.columna) + anchoDe(arrastre.columna) / 2 + dx / zoom
+    let destino = dias.length - 1
+    for (let c = 0; c < dias.length; c++) { if (centro < inicioDe(c) + anchoDe(c)) { destino = c; break } }
+    const diasCorridos = destino - arrastre.columna
+    const minutos = Math.round((pxAMin(minAPx(arrastre.desde) + dy / zoom) - arrastre.desde) / PASO_ARRASTRE) * PASO_ARRASTRE
     if (arrastre.activo && diasCorridos === arrastre.dias && minutos === arrastre.minutos) return
     setArrastre({ ...arrastre, activo: true, dias: diasCorridos, minutos })
   }
@@ -328,7 +447,8 @@ function Columnas({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea
     try { await alMover(e, m.inicio, m.fin) } finally { setArrastre(null) }
   }
   return (
-    <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, overflow: 'hidden', bgcolor: 'background.paper' }}>
+    <Box ref={marco}>
+    <Box sx={{ zoom, border: '1px solid', borderColor: 'divider', borderRadius: RADIO_REJILLA, overflow: 'hidden', bgcolor: 'background.paper' }}>
       {/* Cabecera: el día; los eventos de varios días como UNA barra de inicio a fin (2026-10-08);
           debajo, las tareas de cada día. Cuadrícula con columnas superpuestas para las líneas. */}
       {(() => {
@@ -339,7 +459,7 @@ function Columnas({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea
         return (
           // overflowY + scrollbarGutter: la misma reserva de barra que el cuerpo con horas, o las
           // columnas de la cabecera quedan más anchas y las líneas no coinciden (2026-10-08).
-          <Box sx={{ overflowY: 'hidden', scrollbarGutter: 'stable', display: 'grid', gridTemplateColumns: `44px repeat(${dias.length}, minmax(0, 1fr))`, gridTemplateRows: `auto ${renglones ? `repeat(${renglones}, ${ALTO_BARRA}px)` : ''} 4px auto`, borderBottom: '1px solid', borderColor: 'divider' }}>
+          <Box sx={{ overflowY: 'hidden', scrollbarGutter: 'stable', display: 'grid', gridTemplateColumns: columnasRejilla, gridTemplateRows: `auto ${renglones ? `repeat(${renglones}, ${ALTO_BARRA}px)` : ''} 4px auto`, borderBottom: '1px solid', borderColor: 'divider' }}>
             {isos.map((iso, i) => (
               <Box key={`linea-${iso}`} sx={{ gridColumn: i + 2, gridRow: '1 / -1', borderLeft: '1px solid', borderColor: 'divider' }} />
             ))}
@@ -347,9 +467,11 @@ function Columnas({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea
               const iso = isos[i]
               return (
                 <Box key={iso} sx={{ gridColumn: i + 2, gridRow: 1, p: 0.5, pb: 0.25, minWidth: 0 }}>
-                  <ButtonBase onClick={() => alIrADia(iso)} sx={{ display: 'flex', gap: 0.5, alignItems: 'baseline', mb: 0.25, borderRadius: 1, px: 0.5 }}>
+                  <ButtonBase onClick={() => alIrADia(iso)} aria-current={iso === hoy ? 'date' : undefined} sx={{ display: 'flex', gap: 0.5, alignItems: iso === hoy ? 'center' : 'baseline', mb: 0.25, borderRadius: 1, px: 0.5, minHeight: 28 }}>
                     <Typography variant="caption" sx={{ textTransform: 'uppercase', color: 'text.secondary', fontSize: 11 }}>{DIAS_CORTOS[(d.getDay() + 6) % 7]}</Typography>
-                    <Typography sx={{ fontWeight: 700, fontSize: 16, color: iso === hoy ? 'primary.main' : esFeriado(feriados?.[iso]) ? PALETA.error : 'text.primary' }}>{d.getDate()}</Typography>
+                    {/* Hoy: el número en un círculo de tinta, como en el mes. */}
+                    <Typography sx={{ fontWeight: 700, fontSize: 16, color: iso === hoy ? 'primary.contrastText' : esFeriado(feriados?.[iso]) ? PALETA.error : 'text.primary',
+                      ...(iso === hoy ? { bgcolor: 'primary.main', minWidth: 28, height: 28, lineHeight: '28px', borderRadius: 999, textAlign: 'center', px: 0.5, fontSize: 14 } : {}) }}>{d.getDate()}</Typography>
                   </ButtonBase>
                   <NombresFeriado fs={feriados?.[iso]} />
                 </Box>
@@ -374,22 +496,20 @@ function Columnas({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea
         )
       })()}
       {/* dvh: en el celular, la altura que se ve de verdad (sin la barra del navegador ni el teclado). */}
-      <Box sx={{ maxHeight: { xs: '62dvh', md: '68dvh' }, overflowY: 'auto', scrollbarGutter: 'stable' }}>
-        <Box sx={{ display: 'grid', gridTemplateColumns: `44px repeat(${dias.length}, minmax(0, 1fr))`, position: 'relative' }}>
+      <Box ref={cuerpo} sx={{ maxHeight: { xs: `calc(62dvh / ${zoom})`, md: `calc(68dvh / ${zoom})` }, overflowY: 'auto', scrollbarGutter: 'stable' }}>
+        <Box ref={rejilla} sx={{ display: 'grid', gridTemplateColumns: columnasRejilla, position: 'relative' }}>
           <Box>
-            {horas.map((h) => (
-              <Box key={h} sx={{ height: ALTO_HORA, textAlign: 'right', pr: 0.75, fontSize: 12, color: 'text.secondary', transform: 'translateY(-7px)' }}>
+            {horas.map((h, i) => (
+              <Box key={h} sx={{ height: altos[i], textAlign: 'right', pr: 0.75, fontSize: 12, color: 'text.secondary', transform: 'translateY(-7px)' }}>
                 {h > HORA_INI ? `${String(h).padStart(2, '0')}:00` : ''}
               </Box>
             ))}
           </Box>
           {dias.map((d, columna) => {
             const iso = isoDia(d)
-            // Los de varios días ya están arriba como barra.
-            const conHora = eventosDelDia(eventos, iso).filter((e) => !esDeFranja(e))
             return (
-              <Box key={iso} sx={{ position: 'relative', borderLeft: '1px solid', borderColor: 'divider', bgcolor: iso === hoy ? 'rgba(29,29,31,0.025)' : 'transparent' }}>
-                {horas.map((h) => (
+              <Box key={iso} sx={{ position: 'relative', borderLeft: '1px solid', borderColor: 'divider', bgcolor: iso === hoy ? `color-mix(in srgb, ${PALETA.texto} 3.5%, transparent)` : 'transparent' }}>
+                {horas.map((h, i) => (
                   <Box
                     key={h}
                     onPointerDown={(p) => { toqueCelda.current = p.button === 0 ? { x: p.clientX, y: p.clientY } : null }}
@@ -399,27 +519,29 @@ function Columnas({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea
                       if (esToque(desde, { x: p.clientX, y: p.clientY })) alNuevo(iso, `${String(h).padStart(2, '0')}:00`)
                     }}
                     onPointerCancel={() => { toqueCelda.current = null }}
-                    sx={{ height: ALTO_HORA, borderTop: '1px solid', borderColor: PALETA.borde, cursor: 'pointer', '&:hover': { bgcolor: 'action.hover' } }}
+                    sx={{ height: altos[i], borderTop: '1px solid', borderColor: PALETA.borde, cursor: 'pointer', '&:hover': { bgcolor: 'action.hover' } }}
                     title={`Agendar el ${tituloDia(d)} a las ${h}:00`}
                   />
                 ))}
                 {iso === hoy && minutoAhora > 0 && minutoAhora < (HORA_FIN - HORA_INI) * 60 && (
-                  <Box sx={{ position: 'absolute', left: 0, right: 0, top: minAPx(minutoAhora), height: 2, bgcolor: PALETA.error, zIndex: 2, pointerEvents: 'none' }} />
+                  <Box role="img" aria-label={`Ahora: ${String(ahora.getHours()).padStart(2, '0')}:${String(ahora.getMinutes()).padStart(2, '0')}`}
+                    sx={{ position: 'absolute', left: 0, right: 0, top: minAPx(minutoAhora) - 1, height: 2, bgcolor: PALETA.error, zIndex: 2, pointerEvents: 'none', transition: 'top 600ms',
+                      '&::before': { content: '""', position: 'absolute', left: -4, top: -3, width: 8, height: 8, borderRadius: '50%', bgcolor: PALETA.error },
+                      '@media (prefers-reduced-motion: reduce)': { transition: 'none' } }} />
                 )}
-                {carriles(conHora).map(({ ev, carril, de, ancho }) => {
-                  const { desde, alto } = posicionEnDia(ev.inicio, ev.fin, iso, HORA_INI, HORA_FIN)
+                {porDia[columna].map(({ ev, carril, de, ancho, desde, alto }) => {
                   // El título va primero y la hora DEBAJO, con el bloque centrado (Edison, 2026-10-19 por la
                   // tarde: «las tarjetas centradas y la hora abajo; solo pedía que la hora aparezca en el
                   // celular»); el título toma las líneas que quedan; cada línea mide unos 16 px (13 px de letra desde el
                   // 2026-11-13: los 11 y 12 no se leían en el celular).
-                  const altoPx = Math.max(18, minAPx(alto) - 2)
+                  const altoPx = Math.max(18, minAPx(desde + alto) - minAPx(desde) - 2)
                   const lineasTotales = Math.max(1, Math.floor((altoPx - 7) / 16))
                   // Hora en su línea (sola, para que quepa en una columna angosta), el lugar en la suya si hay
                   // sitio, y el título con las líneas que quedan.
                   const conHora = lineasTotales >= 2
                   // Lo que antes decía solo el globo (2026-11-13): el lugar, si está por confirmar y si coincide con otro
                   // evento, escrito y tenue; sin nada de eso, el tipo. Lo demás, en el diálogo que abre el toque.
-                  const detalle = [ev.lugar, ev.choque ? 'coincide con otro' : ''].filter(Boolean).join(' · ') || (NOMBRE_TIPO[ev.tipo] ?? '')
+                  const detalle = detalleDe(ev, modo)
                   // Lo por confirmar lo dice en su línea, arriba; en un bloque bajo, junto a la hora o al título.
                   const pend = propuesto(ev)
                   const etiquetaArriba = pend && lineasTotales >= 3
@@ -427,8 +549,10 @@ function Columnas({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea
                   const conLugar = Boolean(detalle) && libres >= 3
                   // Sin letras ocultas (2026-11-16): en un bloque alto, el lugar toma hasta dos líneas («Sala de sesiones
                   // Miguel Grau…» se cortaba en una aunque sobraba espacio).
-                  const lineasLugar = conLugar ? (libres >= 6 ? 2 : 1) : 0
-                  const lineas = Math.max(1, libres - (conHora ? 1 : 0) - lineasLugar)
+                  // Con el ancho medido, el lugar toma las líneas que necesita, mientras el título conserve las suyas.
+                  const pide = medido ? lineasDe(ev, anchoTexto(columna, ancho, de), modo) : null
+                  const lineasLugar = !conLugar ? 0 : pide ? Math.max(1, Math.min(pide.detalle, libres - pide.hora - pide.titulo)) : libres >= 6 ? 2 : 1
+                  const lineas = Math.max(1, libres - (conHora ? (pide?.hora ?? 1) : 0) - lineasLugar)
                   const color = COLOR_TIPO[ev.tipo] ?? PALETA.textoTenue
                   const fondo = FONDO_TIPO[ev.tipo] ?? PALETA.superficieMedia
                   const movible = Boolean(alMover) && sePuedeMover(ev)
@@ -442,7 +566,7 @@ function Columnas({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea
                     <Tooltip key={ev.clave ?? ev.id} title={corrida ? '' : `${NOMBRE_TIPO[ev.tipo] ?? ev.tipo}${ev.lugar ? ` · ${ev.lugar}` : ''}${ev.choque ? ' · coincide con otro evento' : ''}${propuesto(ev) ? POR_CONFIRMAR : ''}${movible ? ' · arrástrelo para cambiar la hora o el día' : ''}`}>
                       <ButtonBase
                         onClick={() => { if (recienSoltada.current) { recienSoltada.current = false; return } alAbrirEvento(ev) }}
-                        onPointerDown={(p) => tomar(p, ev, columna)}
+                        onPointerDown={(p) => tomar(p, ev, columna, desde)}
                         onPointerMove={correr}
                         onPointerUp={() => void soltar(ev)}
                         onPointerCancel={() => setArrastre((a) => (a?.guardando ? a : null))}
@@ -454,11 +578,12 @@ function Columnas({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea
                           // Tarjeta pastel del tipo, como la agenda de referencia (2026-10-19): sin barra ni contorno.
                           bgcolor: fondo, color: PALETA.texto, boxShadow: `0 0 0 1px ${PALETA.superficie}`,
                           ...(pend ? hueco() : {}),
-                          textDecoration: tachado(ev) ? 'line-through' : 'none', opacity: tachado(ev) ? 0.6 : 1,
+                          // El tachado va solo en el título y la hora: la palabra «Suspendida» se lee limpia.
+                          opacity: tachado(ev) ? 0.6 : 1,
                           ...(movible ? { cursor: 'grab', userSelect: 'none' } : {}),
                           // La tarjeta sigue al puntero de cuarto en cuarto de hora y de columna en columna.
                           ...(corrida ? {
-                            transform: `translate(${corrida.dias * corrida.ancho}px, ${minAPx(corrida.minutos)}px)`,
+                            transform: `translate(${inicioDe(columna + corrida.dias) - inicioDe(columna)}px, ${minAPx(desde + corrida.minutos) - minAPx(desde)}px)`,
                             cursor: corrida.guardando ? 'progress' : 'grabbing', opacity: corrida.guardando ? 0.7 : 0.92,
                             boxShadow: `0 6px 18px rgba(0,0,0,0.18), 0 0 0 1px ${color}`,
                           } : {}),
@@ -467,7 +592,7 @@ function Columnas({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea
                         {/* El cruce: un punto arena en la esquina del bloque (2026-10-19), fuera del título y de la hora. */}
                         {ev.choque && <MarcaCruce forma="esquina" />}
                         {etiquetaArriba && <Box sx={{ mb: 0.25, lineHeight: 0, flexShrink: 0 }}><EtiquetaPorConfirmar parte /></Box>}
-                        <Typography sx={{ fontSize: 13, fontWeight: 600, lineHeight: 1.25, display: 'flex', alignItems: 'flex-start', gap: 0.25,
+                        <Typography sx={{ fontSize: 13, fontWeight: 600, lineHeight: 1.25, display: 'flex', alignItems: 'flex-start', gap: 0.25, textDecoration: tachado(ev) ? 'line-through' : 'none',
                           // En un bloque de una línea manda el título: la etiqueta se ve si cabe a su lado (si no, lo dice el contorno).
                           ...(pend && !conHora ? { flexWrap: 'wrap', height: 16, overflow: 'hidden', columnGap: 0.75, pr: ev.choque ? 1 : 0 } : {}) }}>
                           {ev.recurrencia && <RepeatIcon sx={{ fontSize: 12, color: 'text.secondary', mt: '2px' }} />}
@@ -475,11 +600,11 @@ function Columnas({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea
                           {pend && !conHora && <EtiquetaPorConfirmar />}
                         </Typography>
                         {(conHora || corrida) && (
-                          <Typography component="div" sx={{ fontSize: 12, fontWeight: 600, color: pend ? PALETA.textoSecundario : color, lineHeight: 1.3, letterSpacing: -0.2, mt: 0.2, overflowWrap: 'anywhere', ...(pend && !etiquetaArriba ? { display: 'flex', gap: 0.5, whiteSpace: 'nowrap' } : {}) }}>
+                          <Typography component="div" sx={{ fontSize: 12, fontWeight: 600, color: pend ? PALETA.textoSecundario : color, lineHeight: 1.3, letterSpacing: -0.2, mt: 0.2, overflowWrap: 'anywhere', textDecoration: tachado(ev) ? 'line-through' : 'none', ...(pend && !etiquetaArriba ? { display: 'flex', gap: 0.5, whiteSpace: 'nowrap' } : {}) }}>
                             {pend && !etiquetaArriba && <EtiquetaPorConfirmar />}{pend && !etiquetaArriba && !corrida && dias.length > 3 ? horaDe(ev.inicio) : textoHora}
                           </Typography>
                         )}
-                        {conLugar && <Typography sx={{ fontSize: 12, color: 'text.secondary', lineHeight: 1.3, overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: lineasLugar, WebkitBoxOrient: 'vertical', overflowWrap: 'anywhere' }}>{detalle}</Typography>}
+                        {conLugar && <Typography sx={{ fontSize: 12, color: 'text.secondary', lineHeight: 1.3, overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: lineasLugar, WebkitBoxOrient: 'vertical', overflowWrap: 'anywhere' }}><Puntos de={puntosSegun(ev, modo)} />{detalle}</Typography>}
                       </ButtonBase>
                     </Tooltip>
                   )
@@ -490,16 +615,17 @@ function Columnas({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea
         </Box>
       </Box>
     </Box>
+    </Box>
   )
 }
 
 /** La semana como lista por día (celular). */
-function ListaSemana({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea, alNuevo }: Omit<Props, 'vista' | 'fecha' | 'alIrADia'> & { dias: Date[] }) {
+function ListaSemana({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea, alNuevo, tarjeta }: Omit<Props, 'vista' | 'fecha' | 'alIrADia'> & { dias: Date[] }) {
   const hoy = isoDia(new Date())
   // La columna del cruce se reserva en toda la lista si algún evento la necesita: así no se mueve.
   const hayCruce = eventos.some((e) => e.choque)
   return (
-    <Box sx={{ display: 'grid', gap: 1.25, bgcolor: 'background.paper', borderRadius: 3, border: '1px solid', borderColor: PALETA.borde, p: 1.25 }}>
+    <Box sx={{ display: 'grid', gap: 1.25, bgcolor: 'background.paper', borderRadius: RADIO_REJILLA, border: '1px solid', borderColor: PALETA.borde, p: 1.5 }}>
       {dias.map((d) => {
         const iso = isoDia(d)
         const ev = eventosDelDia(eventos, iso)
@@ -508,13 +634,16 @@ function ListaSemana({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTa
           // Cada día es un encabezado y sus filas, sin caja (2026-10-19); «+» agenda ese día.
           <Box key={iso} sx={{ pb: 1 }}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 0.5, mb: 0.25 }}>
-              <Typography sx={{ fontWeight: 700, fontSize: 16, flex: 1, '&::first-letter': { textTransform: 'uppercase' }, color: iso === hoy ? 'primary.main' : esFeriado(feriados?.[iso]) ? PALETA.error : 'text.primary' }}>{tituloDia(d)}</Typography>
+              <Typography sx={{ fontWeight: 700, fontSize: 16, '&::first-letter': { textTransform: 'uppercase' }, color: iso === hoy ? 'primary.main' : esFeriado(feriados?.[iso]) ? PALETA.error : 'text.primary' }}>{tituloDia(d)}</Typography>
+              {/* Hoy lo dice: en tinta, el color del título no lo distingue de los demás días (2026-12-13). */}
+              {iso === hoy && <Box component="span" sx={{ fontSize: 12, fontWeight: 700, lineHeight: '20px', px: 1, borderRadius: 999, bgcolor: 'primary.main', color: 'primary.contrastText' }}>Hoy</Box>}
+              <Box sx={{ flex: 1 }} />
               <IconButton size="small" onClick={() => alNuevo(iso)} aria-label={`Agendar el ${tituloDia(d)}`} sx={{ color: 'text.disabled' }}><AddIcon sx={{ fontSize: 18 }} /></IconButton>
             </Box>
             <Box sx={{ px: 0.5 }}><NombresFeriado fs={feriados?.[iso]} /></Box>
             {ev.length + ts.length === 0 && <Typography variant="caption" sx={{ display: 'block', px: 0.5, color: 'text.disabled' }}>Nada agendado</Typography>}
             <Box sx={{ display: 'grid', gap: 0.75 }}>
-              {ev.map((e) => <Pastilla key={e.clave ?? e.id} e={e} entera columnaCruce={hayCruce} alAbrir={() => alAbrirEvento(e)} />)}
+              {ev.map((e) => <Pastilla key={e.clave ?? e.id} e={e} entera columnaCruce={hayCruce} modo={tarjeta} alAbrir={() => alAbrirEvento(e)} />)}
               {ts.map((t) => <PastillaTarea key={t.id} t={t} conResponsable alAbrir={() => alAbrirTarea(t)} />)}
             </Box>
           </Box>
@@ -527,9 +656,9 @@ function ListaSemana({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTa
 export default function Calendario(p: Props) {
   const tema = useTheme()
   const celular = useMediaQuery(tema.breakpoints.down('sm'))
-  if (p.vista === 'mes') return <Mes {...p} />
+  if (p.vista === 'mes') return <Box sx={{ zoom: p.zoom ?? 1 }}><Mes {...p} /></Box>
   if (p.vista === 'dia') return <Columnas {...p} dias={[p.fecha]} />
   // «3 días» (2026-10-19): la vista por omisión; en el celular, la misma lista por día que la semana.
   const dias = p.vista === 'tres' ? tresDias(p.fecha) : diasDeLaSemana(p.fecha)
-  return celular ? <ListaSemana {...p} dias={dias} /> : <Columnas {...p} dias={dias} />
+  return celular ? <ListaSemana {...p} dias={dias} /> : <Columnas {...p} dias={dias} />  // la lista del celular no lleva zoom: ya es texto corrido
 }

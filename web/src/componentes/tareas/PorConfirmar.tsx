@@ -16,6 +16,10 @@
  * como «por confirmar» (tenues y con su etiqueta) o se quitan de él; la que ya está lo dice y, al tocarlo, lleva a su
  * día. Los filtros son los de la página: rigen también lo por confirmar que se ve en el calendario.
  *
+ * Ocultar y «en el calendario» (2026-12-11, Edison): junto al calendario, la flecha del encabezado recoge la lista (la
+ * página deja una línea con el contador para traerla de vuelta); y el filtro «En el calendario» muestra solo las que ya
+ * están puestas en él o solo las que no.
+ *
  * Por días (2026-11-24, Edison): agrupada por día, con su encabezado (la casilla marca ese día), y junto al calendario solo
  * lo de los días que se ven («Ver todas» muestra el resto). Cada tarjeta, en orden: la hora, qué es, dónde, el documento.
  */
@@ -34,7 +38,7 @@ import FilterListIcon from '@mui/icons-material/FilterList'
 import PlaceOutlinedIcon from '@mui/icons-material/PlaceOutlined'
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined'
 import EventAvailableOutlinedIcon from '@mui/icons-material/EventAvailableOutlined'
-import { api, PALETA } from '@qillqa/tiqsi'
+import { api, PALETA, BotonRecoger } from '@qillqa/tiqsi'
 import AccionesSolicitud, { LineaChoque, ponerEnCalendario } from './AccionesSolicitud'
 import { mensajeError, useAlCambiar, useCambioSolicitudes, useLecturaNueva, useOpcionesAgenda, viva } from './datos'
 import { SIN_FILTROS, filtrar, origenesPresentes, pastillas, puestos, remitentes, tiposPresentes, type Filtros } from './filtrosPorConfirmar'
@@ -123,7 +127,7 @@ function Solicitud({ e, alAbrir, soloLectura, descartada, marcada, alMarcar, alV
   )
 }
 
-export default function PorConfirmar({ solicitudes, errorLectura, filtros, alFiltrar, alAbrir, alVerDia, soloLectura, dias, rotuloDias }: {
+export default function PorConfirmar({ solicitudes, errorLectura, filtros, alFiltrar, alAbrir, alVerDia, soloLectura, dias, rotuloDias, alOcultar }: {
   /** Lo por confirmar (`useSolicitudes`, de la página: lo comparte el calendario). */
   solicitudes: EventoAgenda[] | null
   errorLectura: string
@@ -137,6 +141,8 @@ export default function PorConfirmar({ solicitudes, errorLectura, filtros, alFil
   dias?: [string, string]
   /** Cómo se llaman esos días: «24 – 26 de noviembre de 2026». */
   rotuloDias?: string
+  /** Junto al calendario: recoge la lista (la página la devuelve). */
+  alOcultar?: () => void
 }) {
   const [descartadas, setDescartadas] = useState(false)
   const [deBaja, setDeBaja] = useState<EventoAgenda[] | null>(null)
@@ -190,7 +196,7 @@ export default function PorConfirmar({ solicitudes, errorLectura, filtros, alFil
   }
 
   return (
-    <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5, bgcolor: 'background.paper', overflow: 'clip' }}>
+    <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: '16px', bgcolor: 'background.paper', overflow: 'clip' }}>
       {/* El encabezado y lo que se hace con lo marcado se quedan a la vista al bajar por la lista. */}
       <Box sx={{ position: 'sticky', top: 0, zIndex: 2, bgcolor: PALETA.superficieTenue, borderBottom: '1px solid', borderColor: 'divider' }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, py: 1 }}>
@@ -209,6 +215,9 @@ export default function PorConfirmar({ solicitudes, errorLectura, filtros, alFil
             onClick={() => setAbiertos((a) => !a)} sx={{ color: 'text.secondary', fontSize: 13, minWidth: 0, ml: 0.5 }}>
             Filtrar{puestos(filtros) ? ` (${puestos(filtros)})` : ''}
           </Button>
+        )}
+        {alOcultar && (
+          <BotonRecoger lado="derecha" rotulo="Ocultar la lista de por confirmar" alPulsar={alOcultar} sx={{ mr: -0.75 }} />
         )}
       </Box>
       {nMarcadas > 0 && (
@@ -245,6 +254,11 @@ export default function PorConfirmar({ solicitudes, errorLectura, filtros, alFil
             <MenuItem value="">Da igual</MenuItem>
             <MenuItem value="con">Chocan con otra actividad</MenuItem>
             <MenuItem value="sin">Sin choques</MenuItem>
+          </TextField>
+          <TextField select size="small" label="En el calendario" value={filtros.calendario} onChange={(x) => poner('calendario', x.target.value)}>
+            <MenuItem value="">Da igual</MenuItem>
+            <MenuItem value="en">Solo las que están</MenuItem>
+            <MenuItem value="fuera">Solo las que no están</MenuItem>
           </TextField>
           <TextField type="date" size="small" label="Desde" value={filtros.desde} onChange={(x) => poner('desde', x.target.value)} InputLabelProps={{ shrink: true }} />
           <TextField type="date" size="small" label="Hasta" value={filtros.hasta} onChange={(x) => poner('hasta', x.target.value)} InputLabelProps={{ shrink: true }} />

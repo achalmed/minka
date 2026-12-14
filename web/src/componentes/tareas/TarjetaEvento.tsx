@@ -37,7 +37,7 @@ import Tooltip from '@mui/material/Tooltip'
 import { PALETA, avisar } from '@qillqa/tiqsi'
 import { MarcaCopiaTelegram } from '@qillqa/tiqsi/estilo'
 import { COLOR_TIPO, FONDO_TIPO, NOMBRE_TIPO, type EventoAgenda } from './tipos'
-import { desdeIso, horaDe, textoRecurrencia, tituloDia } from './calendario'
+import { desdeIso, horaDe, mostrarRelacionados, textoRecurrencia, tituloDia } from './calendario'
 import TarjetaRapida, { Fila, SX_DESCRIPCION, Vinculados } from './TarjetaRapida'
 import VisorVinculos from './VisorVinculos'
 import { tituloAgenda } from './rotuloAgenda'
@@ -95,6 +95,9 @@ export default function TarjetaEvento({ eventos, clave, alCerrar, alIr, alFormul
   // Qué documento se lee al lado; se cierra al pasar a otra actividad o al cerrar la tarjeta.
   const [leyendo, setLeyendo] = useState<string | null>(null)
   useEffect(() => { setLeyendo(null) }, [clave])
+  // Lo vinculado a la actividad (el documento, el recibido, el contacto) se ve en el panel de su módulo.
+  const vinculados = (e?.vinculos ?? []).map((v) => v.id).join('|')
+  useEffect(() => { if (vinculados) mostrarRelacionados(vinculados.split('|').map((id) => ({ id }))) }, [vinculados])
   const anterior = i > 0 ? lista[i - 1] : null
   const siguiente = i >= 0 && i < lista.length - 1 ? lista[i + 1] : null
   const color = e ? COLOR_TIPO[e.tipo] ?? PALETA.textoTenue : PALETA.textoTenue
@@ -110,6 +113,8 @@ export default function TarjetaEvento({ eventos, clave, alCerrar, alIr, alFormul
       marcas={e && (
         <>
           {sinDecidir && <EtiquetaPorConfirmar />}
+          {/* Reservada (2026-12-09): contorno en tinta, como «por confirmar»; dice que todavía no salió nada. */}
+          {e.privado && <Chip size="small" variant="outlined" label="Reservada" sx={{ height: 18, fontSize: 11, fontWeight: 600, color: 'text.secondary', borderColor: 'divider' }} />}
           {!sinDecidir && ESTADO[e.estado] && <Chip size="small" label={ESTADO[e.estado]} sx={{ height: 18, fontSize: 11, fontWeight: 600, color: 'text.secondary', bgcolor: PALETA.superficie }} />}
           {e.recurrencia && <Chip size="small" icon={<RepeatIcon sx={{ fontSize: '13px !important' }} />} label={e.repeticion || textoRecurrencia(e.recurrencia)} sx={{ height: 18, fontSize: 11, bgcolor: PALETA.superficie, color: 'text.secondary' }} />}
         </>

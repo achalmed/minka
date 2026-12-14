@@ -43,9 +43,10 @@ import EventBusyOutlinedIcon from '@mui/icons-material/EventBusyOutlined'
 import ContentPasteOutlinedIcon from '@mui/icons-material/ContentPasteOutlined'
 import { api, confirmar, PALETA } from '@qillqa/tiqsi'
 import CopiaTelegram from '@qillqa/tiqsi/copia-telegram'
+import NotasAdhesivas from '@qillqa/tiqsi/adhesivas'
 import { buscarPersonas, sinIntro, sinSaltos, UNA_LINEA_QUE_CRECE } from './apoyo'
 import { avisarCambio, mensajeError, useOpcionesAgenda } from './datos'
-import { DIAS_CORTOS, diaSemana, horaDe, isoDia } from './calendario'
+import { DIAS_CORTOS, diaSemana, horaDe, isoDia, mostrarRelacionados } from './calendario'
 import SelectorVinculos from './SelectorVinculos'
 import PegarEnFicha from './PegarEnFicha'
 import VisorVinculos, { conPdf } from './VisorVinculos'
@@ -58,6 +59,8 @@ import { tituloAgenda } from './rotuloAgenda'
 interface PersonaDir { id: number; nombre: string; cargo: string }
 
 interface Borrador {
+  /** Reservada: solo la ve quien la crea y su responsable, y no sale ningún aviso (2026-12-09). */
+  privado: boolean
   titulo: string
   descripcion: string
   tipo: string
@@ -118,6 +121,7 @@ const masHora = (h: string, minutos: number) => {
 const nuevo = (fecha: string, hora: string): Borrador => ({
   // «Hasta» nace vacío (2026-12-02): antes se rellenaba con una hora más, y esa hora inventada salía en las imágenes
   // que se comparten. Sin hora de fin, la agenda cuenta una hora para los choques y el ICS (`DURACION_POR_OMISION`).
+  privado: false,
   titulo: '', descripcion: '', tipo: 'despacho', estado: 'confirmado', fecha, hora, fecha_fin: fecha, hora_fin: '',
   todo_el_dia: false, lugar: '', modalidad: 'presencial', enlace: '', repetir: '', dias: [diaSemana(new Date(`${fecha}T00:00`))],
   intervalo: 1, unidad: 'semanal', modo_mes: 'dia', termina: 'nunca', hasta: '', veces: 10,
@@ -145,6 +149,7 @@ function repetirDe(r: Recurrencia | null, fecha: string): Pick<Borrador, 'repeti
 const deEvento = (e: EventoAgenda): Borrador => {
   const r = e.recurrencia
   return {
+    privado: Boolean(e.privado),
     titulo: e.titulo, descripcion: e.descripcion, tipo: e.tipo, estado: e.estado,
     fecha: isoDia(new Date(e.inicio)), hora: horaDe(e.inicio),
     fecha_fin: e.fin ? isoDia(new Date(e.fin)) : isoDia(new Date(e.inicio)), hora_fin: e.fin ? horaDe(e.fin) : '',
@@ -205,6 +210,7 @@ function cuerpo(b: Borrador) {
     : b.hora_fin ? new Date(`${b.fecha_fin || b.fecha}T${b.hora_fin}`) : null
   const recurrencia = recurrenciaDe(b)
   return {
+    privado: b.privado,
     titulo: b.titulo.trim(), descripcion: b.descripcion, tipo: b.tipo, estado: b.estado, inicio: inicio.toISOString(),
     fin: fin ? fin.toISOString() : null, todo_el_dia: b.todo_el_dia, lugar: b.lugar, modalidad: b.modalidad, enlace: b.enlace,
     recurrencia, responsable_id: b.responsable_id,
@@ -259,6 +265,9 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
   const op = useOpcionesAgenda()
   const [b, setB] = useState<Borrador>(nuevo(isoDia(new Date()), '09:00'))
   const [evento, setEvento] = useState<EventoAgenda | null>(null)
+  // Lo vinculado a la actividad abierta se ve en el panel de su módulo (vista dividida, 2026-12-13).
+  const vinculados = abierto ? (evento?.vinculos ?? []).map((v) => v.id).join('|') : ''
+  useEffect(() => { if (vinculados) mostrarRelacionados(vinculados.split('|').map((id) => ({ id }))) }, [vinculados])
   const [error, setError] = useState('')
   const [ocupado, setOcupado] = useState(false)
   const [choques, setChoques] = useState<ChoqueVerificado[]>([])
@@ -383,6 +392,24 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
     }
   }
 
+  // Reservar o publicar (2026-12-09). Va por su propio endpoint, no por «Guardar»: así un guardado corriente nunca
+  // publica sin querer, y publicar es el único momento en que sale el aviso.
+  const cambiarReserva = async (privado: boolean) => {
+    if (!evento) return
+    if (!privado && !(await confirmar('¿Publicar la actividad? Desde ahora la ve todo el equipo y se avisa en el chat y en el grupo.', { aceptar: 'Publicar' }))) return
+    setOcupado(true)
+    try {
+      await api(`/api/agenda/eventos/${evento.id}/privado`, { method: 'PUT', body: JSON.stringify({ privado }) })
+      poner('privado', privado)
+      setEvento({ ...evento, privado })
+      avisarCambio()
+    } catch (e) {
+      setError(mensajeError(e))
+    } finally {
+      setOcupado(false)
+    }
+  }
+
   const omitir = async () => {
     if (!evento || !ocurrencia) return
     if (!(await confirmar(`¿Quitar solo la del ${ocurrencia.slice(8, 10)}/${ocurrencia.slice(5, 7)}? La serie sigue las demás semanas.`, { aceptar: 'Quitar', peligro: true }))) return
@@ -427,6 +454,14 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
         <AvisoParecido p={parecido} alAbrir={(p) => setOtroId(p.id)} />
         {/* Una SOLICITUD (por confirmar, 2026-10-18; o agendada SOLO desde un documento,
             servicios/agenda_detectada.py): no sale en el calendario hasta confirmarla. */}
+        {evento && b.privado && !soloLectura && (
+          <Alert
+            severity="info"
+            action={<Button color="inherit" size="small" disabled={ocupado} onClick={() => void cambiarReserva(false)}>Publicar</Button>}
+          >
+            Reservada: solo usted la ve. Mientras lo esté, no se avisa de ningún cambio suyo, ni al chat ni al grupo.
+          </Alert>
+        )}
         {evento?.estado === 'propuesto' && b.estado === 'propuesto' && !soloLectura && (
           <Alert
             severity="info"
@@ -456,6 +491,13 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
           </Box>
         )}
         <TextField label="Qué" {...UNA_LINEA_QUE_CRECE} value={b.titulo} onChange={(e) => poner('titulo', sinSaltos(e.target.value))} onKeyDown={sinIntro} required autoFocus={!idActual} disabled={soloLectura} placeholder="Sesión de la comisión, reunión con un gremio, entrevista…" />
+        {!idActual && (
+          <FormControlLabel
+            control={<Switch checked={b.privado} onChange={(e) => poner('privado', e.target.checked)} />}
+            label="Reservada: solo yo la veo, y no se avisa a nadie hasta publicarla"
+            sx={{ mt: -0.5, '& .MuiFormControlLabel-label': { fontSize: 14, color: 'text.secondary' } }}
+          />
+        )}
         {/* Cuatro columnas solo desde md: entre 600 y 900 px cada una quedaba en ~120 px y cortaba la fecha («11/05/20») y
             la hora bajo su icono (2026-11-14). */}
         <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', md: 'repeat(4, minmax(0, 1fr))' } }}>
@@ -640,6 +682,9 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
         {/* Lo que la actividad dice en el grupo de Telegram, gobernado desde aquí (2026-12-07): el tema y desde
             cuándo, quitar la copia del grupo (sin tocar la Agenda) y volver a enviar el aviso con los datos de hoy. */}
         {idActual && <CopiaTelegram base={`/api/agenda/eventos/${idActual}`} que="el aviso de la actividad" puedeEscribir={!soloLectura} />}
+        {/* Las notas adhesivas de la actividad (2026-12-13): apuntes de cada quien o compartidos, fuera de la descripción.
+            Las guarda el anfitrión; sin él (la Agenda sola), no aparecen. */}
+        {idActual && <NotasAdhesivas entidad={`evento:${idActual}`} rotulo={b.titulo} />}
         {evento && lineaAutoria(evento) && (
           <Typography
             variant="caption"
@@ -662,6 +707,7 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
           <Box sx={{ mr: 'auto', display: 'flex', gap: 1, flexWrap: 'wrap' }}>
             <Button color="error" startIcon={<DeleteOutlineIcon />} onClick={() => void eliminar()}>Eliminar</Button>
             {evento.estado === 'propuesto' && <Button color="inherit" onClick={() => void descartar()} sx={{ color: 'text.secondary' }}>Descartar</Button>}
+            {!b.privado && <Button color="inherit" disabled={ocupado} onClick={() => void cambiarReserva(true)} sx={{ color: 'text.secondary' }}>Reservar</Button>}
             {evento.recurrencia && ocurrencia && <Button startIcon={<EventBusyOutlinedIcon />} onClick={() => void omitir()}>Omitir solo esta fecha</Button>}
           </Box>
         )}

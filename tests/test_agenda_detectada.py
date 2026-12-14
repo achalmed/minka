@@ -53,6 +53,7 @@ def test_tipo():
     assert tipo_de("sesión de la Comisión de Educación") == "comision"
     assert tipo_de("reunión en el despacho") == "despacho"
     assert tipo_de("visita al hospital") == "externa"
+    assert tipo_de("la reunión se realice en la UGEL, durante la Semana de Representación") == "semana_representacion"
 
 
 def test_mayusculas_y_mismo_dia_con_y_sin_hora():

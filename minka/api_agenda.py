@@ -88,6 +88,9 @@ class EventoEntrada(BaseModel):
     recordatorio_minutos: int | None = None
     # Varios (2026-11-09): minutos antes del inicio, 0 = a la hora; [] = ninguno; si no viaja, vale `recordatorio_minutos`.
     recordatorios: list[int] | None = None
+    # Nace reservado (2026-12-09): solo al crear. Después se publica con `PUT /eventos/{id}/privado`, para que un
+    # guardado corriente no lo publique sin querer.
+    privado: bool = False
 
 
 class VerificarEntrada(BaseModel):
@@ -144,17 +147,19 @@ def _ocurrencias(e, desde: datetime, hasta: datetime) -> list[tuple[datetime, da
     return [(i, (f - uno) if e.fin and f else None) for i, f in ocs]
 
 
-async def _eventos_en(sesion: AsyncSession, desde: datetime, hasta: datetime, extra=None, con_solicitudes: bool = False) -> list[EventoAgenda]:
+async def _eventos_en(sesion: AsyncSession, desde: datetime, hasta: datetime, extra=None, con_solicitudes: bool = False,
+                      visible_para: int | None = None) -> list[EventoAgenda]:
     """Eventos que PUEDEN tener ocurrencias en la ventana: los únicos que la tocan y las series
     que empezaron antes de su fin. Sin las solicitudes (por confirmar o descartadas: 2026-10-18),
     salvo `con_solicitudes`: el calendario, el día, los choques y la programación solo ven lo
-    confirmado."""
+    confirmado. `visible_para` (2026-12-09): la cuenta que mira, para que vea además lo reservado
+    suyo; sin ella, solo lo publicado."""
     condicion = or_(
         and_(EventoAgenda.recurrencia.is_(None), EventoAgenda.inicio < hasta,
              or_(EventoAgenda.fin > desde - timedelta(days=1), and_(EventoAgenda.fin.is_(None), EventoAgenda.inicio > desde - timedelta(days=1)))),
         and_(EventoAgenda.recurrencia.is_not(None), EventoAgenda.inicio < hasta),
     )
-    consulta = select(EventoAgenda).where(condicion)
+    consulta = select(EventoAgenda).where(condicion).where(acciones.visibles_para(visible_para))
     if not con_solicitudes:
         consulta = consulta.where(EventoAgenda.estado.notin_(ar.SOLICITUD))
     if extra is not None:
@@ -319,7 +324,7 @@ async def listar(
     if entidad:
         ids = await svc.origenes_con(sesion, entidad.strip(), "evento")
         extra.append(EventoAgenda.id.in_(ids or [0]))
-    eventos = await _eventos_en(sesion, ini, fin, and_(*extra) if extra else None, con_solicitudes)
+    eventos = await _eventos_en(sesion, ini, fin, and_(*extra) if extra else None, con_solicitudes, usuario.id)
     omitidas: list[dict] = []
     ocs, cruces = await _expandir(sesion, eventos, ini, fin, omitidas)
     omitidas.sort(key=lambda o: o["inicio"])
@@ -328,7 +333,7 @@ async def listar(
     propuestas: list[dict] = []
     if not con_solicitudes:
         puestas = await _eventos_en(sesion, ini, fin, and_(EventoAgenda.estado == ar.POR_CONFIRMAR,
-                                                           EventoAgenda.puesta_en_calendario.is_(True), *extra), True)
+                                                           EventoAgenda.puesta_en_calendario.is_(True), *extra), True, usuario.id)
         propuestas, _ = await _expandir(sesion, puestas, ini, fin) if puestas else ([], [])
         con_choque = ar.claves_en_choque(propuestas, ocs)
         for p in propuestas:
@@ -386,11 +391,12 @@ async def _cuantos_por_confirmar(sesion: AsyncSession) -> int:
 DIAS_ATRAS_POR_CONFIRMAR = acciones.DIAS_ATRAS_POR_CONFIRMAR
 
 
-async def _choques_de_solicitud(sesion: AsyncSession, e: EventoAgenda, d: dict) -> list[dict]:
-    """Lo que ya ocupa en la agenda confirmada la hora de una solicitud (`d`: su ficha)."""
+async def _choques_de_solicitud(sesion: AsyncSession, e: EventoAgenda, d: dict, visor: Usuario | None = None) -> list[dict]:
+    """Lo que ya ocupa en la agenda confirmada la hora de una solicitud (`d`: su ficha). `visor` es quien mira: sus
+    actividades reservadas también le ocupan la hora, las de otros no (2026-12-10)."""
     v = VerificarEntrada(inicio=e.inicio, fin=e.fin, tipo=e.tipo, recurrencia=e.recurrencia, excluir_id=e.id,
                          participantes=[ParticipanteEntrada(**{k: p[k] for k in ("usuario_id", "persona_id", "nombre", "rol", "confirmado")}) for p in d["participantes"]])
-    return (await verificar(v, None, sesion))["choques"]
+    return (await verificar(v, visor, sesion))["choques"]
 
 
 @router.get("/por-confirmar")
@@ -401,7 +407,7 @@ async def por_confirmar(
     """La lista «Por confirmar» (2026-10-18): lo solicitado (gremios, instituciones, documentos
     recibidos, lo detectado en un oficio) que aún no está en el calendario, por fecha, con lo que
     ya ocupa esa hora en la agenda confirmada. Desde ella se mueve, se confirma o se descarta."""
-    fichas = await acciones.por_confirmar(sesion, descartadas, lambda e, d: _choques_de_solicitud(sesion, e, d))
+    fichas = await acciones.por_confirmar(sesion, descartadas, lambda e, d: _choques_de_solicitud(sesion, e, d, usuario), usuario.id)
     return {"eventos": fichas, "total": len(fichas)}
 
 
@@ -439,7 +445,7 @@ async def hoy(usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession =
     tz = svc.zona()
     d = reglas.ahora_utc().astimezone(tz).date()
     ini, fin = datetime.combine(d, time(0), tz), datetime.combine(d, time(0), tz) + timedelta(days=1)
-    ocs, cruces = await _expandir(sesion, await _eventos_en(sesion, ini, fin), ini, fin)
+    ocs, cruces = await _expandir(sesion, await _eventos_en(sesion, ini, fin, visible_para=usuario.id), ini, fin)
     tareas = (await sesion.execute(
         select(Tarea).where(Tarea.responsable_id == usuario.id, Tarea.estado.in_(reglas.ABIERTOS),
                             Tarea.vence_en.is_not(None), Tarea.vence_en < fin).order_by(Tarea.vence_en).limit(80)
@@ -459,7 +465,7 @@ async def verificar(datos: VerificarEntrada, usuario: Usuario = Depends(usuario_
     ventana_fin = inicio + (timedelta(weeks=8) if datos.recurrencia else timedelta(days=1, hours=1))
     ventana_ini = inicio - timedelta(hours=1)
     extra = EventoAgenda.id != datos.excluir_id if datos.excluir_id else None
-    eventos = await _eventos_en(sesion, ventana_ini, ventana_fin, extra)
+    eventos = await _eventos_en(sesion, ventana_ini, ventana_fin, extra, visible_para=usuario.id if usuario else None)
     ocs, _ = await _expandir(sesion, eventos, ventana_ini, ventana_fin)
     propio = ar.ocurrencias(inicio, fin_ev, datos.recurrencia, [], ventana_ini, ventana_fin, svc.zona())
     claves = {_clave_participante(p) for p in datos.participantes}
@@ -784,6 +790,22 @@ async def confirmar(eid: int, usuario: Usuario = Depends(usuario_actual), sesion
         return await acciones.confirmar_evento(sesion, await acciones.evento(sesion, eid), usuario)
 
 
+class PrivadoEntrada(BaseModel):
+    privado: bool
+
+
+@router.put("/eventos/{eid}/privado")
+async def privado(eid: int, datos: PrivadoEntrada, usuario: Usuario = Depends(usuario_actual),
+                  sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """Reserva la actividad o la publica (2026-12-09, Edison: «que no mandes mensajes a Telegram
+    hasta que yo active a público»). Mientras está reservada solo la ven quien la creó y su
+    responsable, no entra en el ICS ni en lo que Minka le entrega a Qillqa, y ningún cambio suyo
+    sale al chat ni al Telegram. Al publicarla se anuncia por primera vez."""
+    with acciones.como_http():
+        acciones.puede_escribir(usuario)
+        return await acciones.reservar_evento(sesion, await acciones.evento(sesion, eid), datos.privado, usuario)
+
+
 class EstadoEntrada(BaseModel):
     estado: str
 
@@ -990,8 +1012,9 @@ async def eliminar(eid: int, usuario: Usuario = Depends(usuario_actual), sesion:
 async def _ics(sesion: AsyncSession, u: Usuario, solo_mias: bool, con_tareas: bool) -> str:
     tz = svc.zona()
     ahora = reglas.ahora_utc()
+    # Lo reservado no entra en el ICS: es una suscripción que sale del sistema (2026-12-09).
     consulta = select(EventoAgenda).where(or_(EventoAgenda.recurrencia.is_not(None), EventoAgenda.inicio > ahora - timedelta(days=120)),
-                                          EventoAgenda.estado.notin_(ar.SOLICITUD))
+                                          EventoAgenda.estado.notin_(ar.SOLICITUD), EventoAgenda.privado.is_(False))
     if solo_mias:
         ids = select(EventoParticipante.evento_id).where(EventoParticipante.usuario_id == u.id)
         consulta = consulta.where(or_(EventoAgenda.id.in_(ids), EventoAgenda.responsable_id == u.id))

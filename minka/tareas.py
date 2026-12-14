@@ -121,9 +121,45 @@ async def etiquetas_de(sesion: AsyncSession, destinos: set[str]) -> dict[str, st
     return nombres
 
 
+async def situaciones_de(destinos: set[str]) -> dict[str, dict]:
+    """En qué va cada documento o recibido vinculado ({clave, texto, ayuda}; 2026-12-13): lo dice su dueño, por
+    «etiquetas.v1».situaciones. Sin anfitrión, con uno anterior a esa función o si falla, nada: el vínculo se lee igual."""
+    etiquetas = opcional("etiquetas.v1") if destinos else None
+    situaciones = getattr(etiquetas, "situaciones", None)
+    if situaciones is None:
+        return {}
+    try:
+        return await situaciones({d for d in destinos if d.startswith(("doc:", "entrada:"))})
+    except Exception:  # noqa: BLE001: el estado es un adorno; sin él la ficha sale igual
+        return {}
+
+
+def _vinculo(destino: str, nombres: dict[str, str], situaciones: dict[str, dict]) -> dict:
+    """Un vínculo como lo lee la pantalla: su clave, su nombre vigente y, si tiene trámite, en qué va."""
+    s = situaciones.get(destino)
+    return {"id": destino, "texto": nombres.get(destino, destino), **({"situacion": s} if s else {})}
+
+
+async def _reservada(entidad: str) -> bool:
+    """Si `entidad` es una actividad reservada (2026-12-09). Se consulta aquí, y no en cada sitio que propaga, para que
+    ninguna ruta se salte la regla: mientras está reservada, nada suyo se mueve fuera del sistema."""
+    if not entidad.startswith("evento:") or not entidad[7:].isdigit():
+        return False
+    from minka import db
+
+    async with db.SesionMinka() as sesion:
+        return bool(await sesion.scalar(select(EventoAgenda.privado).where(EventoAgenda.id == int(entidad[7:]))))
+
+
 async def propagar(entidad: str) -> None:
     """Lo vinculado que muestra el nombre de esta tarea o evento (los mensajes del chat), al día. DESPUÉS del commit:
-    lo hace quien guarda las etiquetas, con su propia sesión (fase 10.2b)."""
+    lo hace quien guarda las etiquetas, con su propia sesión (fase 10.2b).
+
+    Una actividad RESERVADA no propaga: la tarjeta que ya tuviera en el grupo se queda como estaba hasta que se
+    publique. Antes de esto (2026-12-09), mover una reservada no mandaba aviso nuevo pero sí editaba la leyenda de
+    su tarjeta en Telegram, con lo que el grupo veía el cambio igual."""
+    if await _reservada(entidad):
+        return
     etiquetas = opcional("etiquetas.v1")
     if etiquetas is not None:
         await etiquetas.propagar(entidad)
@@ -174,6 +210,7 @@ async def serializar_tareas(sesion: AsyncSession, tareas: list[Tarea]) -> list[d
     vinc = await vinculos_de(sesion, [f"tarea:{t.id}" for t in tareas])
     todos = {d for lista in vinc.values() for d in lista} | {t.entregable for t in tareas if reglas.vinculo_valido(t.entregable)}
     nombres_v = await etiquetas_de(sesion, todos)
+    situaciones_v = await situaciones_de(set(todos))
     nombres_u = await nombres_usuarios(sesion, {t.responsable_id for t in tareas} | {t.creado_por for t in tareas})
     listas = {}
     ids_listas = {t.lista_id for t in tareas if t.lista_id}
@@ -212,7 +249,7 @@ async def serializar_tareas(sesion: AsyncSession, tareas: list[Tarea]) -> list[d
             "clase_elegida": t.clase or "",
             "entregable": t.entregable,
             "entregable_texto": nombres_v.get(t.entregable, t.entregable),
-            "vinculos": [{"id": d, "texto": nombres_v.get(d, d)} for d in vinc.get(f"tarea:{t.id}", [])],
+            "vinculos": [_vinculo(d, nombres_v, situaciones_v) for d in vinc.get(f"tarea:{t.id}", [])],
             "origen": t.origen,
             # A mano o creada por el sistema (2026-11-09): lo decide el servidor en un solo lugar.
             "automatica": reglas.es_automatica(t.origen),
@@ -252,6 +289,7 @@ async def serializar_eventos(sesion: AsyncSession, eventos: list[EventoAgenda]) 
     part = await participantes_de(sesion, ids)
     vinc = await vinculos_de(sesion, [f"evento:{i}" for i in ids])
     nombres_v = await etiquetas_de(sesion, {d for lista in vinc.values() for d in lista})
+    situaciones_v = await situaciones_de({d for lista in vinc.values() for d in lista})
     nombres_u = await nombres_usuarios(sesion, {e.responsable_id for e in eventos} | {e.creado_por for e in eventos}
                                        | {e.actualizado_por for e in eventos})
     return {
@@ -274,7 +312,7 @@ async def serializar_eventos(sesion: AsyncSession, eventos: list[EventoAgenda]) 
             "responsable_id": e.responsable_id,
             "responsable": nombres_u.get(e.responsable_id or 0, ""),
             "participantes": part.get(e.id, []),
-            "vinculos": [{"id": d, "texto": nombres_v.get(d, d)} for d in vinc.get(f"evento:{e.id}", [])],
+            "vinculos": [_vinculo(d, nombres_v, situaciones_v) for d in vinc.get(f"evento:{e.id}", [])],
             "origen": e.origen,
             "version": e.version,
             "creado_por": e.creado_por,
@@ -286,6 +324,8 @@ async def serializar_eventos(sesion: AsyncSession, eventos: list[EventoAgenda]) 
             "actualizado_en": _iso(e.actualizado_en),
             # Una solicitud que se ve en el calendario como «por confirmar» (2026-11-24); lo confirmado no lo necesita.
             "puesta_en_calendario": bool(getattr(e, "puesta_en_calendario", False)) and e.estado == ar.POR_CONFIRMAR,
+            # Reservado (2026-12-09): solo lo ven su autor y su responsable, y no ha salido ningún aviso.
+            "privado": bool(getattr(e, "privado", False)),
             "recordatorio_minutos": e.recordatorio_minutos,
             # Los que valen (2026-11-09): lista explícita, o None = los del tipo.
             "recordatorios": ar.recordatorios_de(e.recordatorios, e.recordatorio_minutos),
@@ -350,6 +390,8 @@ def emitir_cambio_evento(sesion: AsyncSession, e: EventoAgenda, estado_antes: st
     """`evento.estado` (cambió de estado; si es cancelado, también `evento.cancelado`), `evento.descartado` (lo que no se
     hará) o `evento.reprogramado` (otra fecha u hora de lo que sigue vivo). Tras subir la versión. → el tipo emitido, o
     None. Con los de `LOS_PONE_AL_DIA_EL_ANFITRION`, quien llama no propaga."""
+    if getattr(e, "privado", False):
+        return None   # reservado: nada sale hasta publicarlo (2026-12-09)
     datos = {"titulo": e.titulo, "tipo": e.tipo, "inicio": e.inicio.isoformat() if e.inicio else "", "lugar": e.lugar or "",
              "responsable_id": e.responsable_id, "estado": e.estado, "estado_anterior": estado_antes}
     quien_id, entidad = quien.id if quien else None, f"evento:{e.id}"
@@ -457,6 +499,8 @@ async def recordatorios_eventos(sesion: AsyncSession) -> int:
             # De una serie decide el estado de cada fecha (2026-11-24): la suspendida puede tener fechas que sí van.
             (EventoAgenda.recurrencia.is_not(None) & EventoAgenda.estado.notin_(ar.SOLICITUD))
             | ((EventoAgenda.estado == "confirmado") & (EventoAgenda.inicio >= ahora - timedelta(hours=1)) & (EventoAgenda.inicio <= ahora + VENTANA_RECORDATORIOS)),
+            # Lo reservado no recuerda: el recordatorio es un aviso (2026-12-09).
+            EventoAgenda.privado.is_(False),
         )
     )).scalars().all()
     n = 0
@@ -613,6 +657,8 @@ async def anunciar_evento(sesion: AsyncSession, e: EventoAgenda, usuario: Usuari
       Agendados»), una vez por recibido y evento (`anunciar_recibidos`)."""
     from minka import agenda_reglas
 
+    if getattr(e, "privado", False):
+        return   # reservado: nada sale hasta publicarlo (2026-12-09)
     quien = usuario.id if usuario else None
     if e.estado == agenda_reglas.POR_CONFIRMAR:
         salida.emitir(sesion, "evento.solicitado", f"evento:{e.id}", datos_solicitud(e),

@@ -11,27 +11,59 @@ import ButtonBase from '@mui/material/ButtonBase'
 import Typography from '@mui/material/Typography'
 import Tooltip from '@mui/material/Tooltip'
 import IconButton from '@mui/material/IconButton'
-import CheckIcon from '@mui/icons-material/Check'
 import EventOutlinedIcon from '@mui/icons-material/EventOutlined'
 import LinkIcon from '@mui/icons-material/Link'
 import ChecklistIcon from '@mui/icons-material/Checklist'
-import { api, PALETA, avisar } from '@qillqa/tiqsi'
-import { iniciales, nombreDePila } from './apoyo'
+import { api, PALETA, avisar, entrada, sinMovimiento, filaVelo } from '@qillqa/tiqsi'
+import { avisoBreve, iniciales, nombreDePila } from './apoyo'
 import { avisarCambio, mensajeError } from './datos'
 import { isoDia, textoPlazo } from './calendario'
+import { esDeAgenda } from './organizar'
+import { lecturaPlazoTarea, type TramoPlazo } from './plazoTarea'
 import { COLOR_ESTADO, COLOR_PRIORIDAD, NOMBRE_ESTADO, type Tarea } from './tipos'
 
-/** Hecha o por hacer, con el cambio optimista y su vuelta atrás si falla (lo usan esta fila y el Inicio, 2026-11-14). */
+/** El color del plazo de una tarea: solo lo vencido y lo próximo lo llevan (como en la Mesa de Partes). */
+export const colorTramo = (tramo: TramoPlazo): string =>
+  tramo === 'vencido' ? PALETA.error : tramo === 'pronto' ? PALETA.avisoOscuro : 'inherit'
+
+/** El plazo de una tarea como se escribe en una fila o una tarjeta: «vence mañana», «venció hace 4 días»; una reunión
+ *  o un evento, su fecha y su hora (no «vence»: ocurre). */
+export function plazoEscrito(t: Tarea, hoy = isoDia(new Date())): { texto: string; tramo: TramoPlazo } | null {
+  if (!t.vence_fecha) return null
+  // Lo cerrado ya no vence: su fecha, sin más.
+  if (esDeAgenda(t) || t.estado === 'hecha' || t.estado === 'cancelada') return { texto: textoPlazo(t.vence_fecha, t.vence_hora, hoy), tramo: 'al_dia' }
+  return lecturaPlazoTarea(t, hoy)
+}
+
+/** Lo que tarda en dibujarse la marca y tacharse el título: la lista espera eso antes de llevarse la fila. */
+const DURA_MARCA = 260
+
+/** Hecha o por hacer, con el cambio optimista y su vuelta atrás si falla (lo usan esta fila y el Inicio, 2026-11-14).
+ *  Al marcarla, el aviso de abajo trae «Deshacer», que la devuelve al estado que tenía (2026-12-13). */
 export function useHecha(t: Tarea): [boolean, () => Promise<void>] {
   const [hecha, setHecha] = useState(t.estado === 'hecha')
   useEffect(() => setHecha(t.estado === 'hecha'), [t.estado])
   const alternar = async () => {
     const nuevo = hecha ? 'por_hacer' : 'hecha'
+    const antes = t.estado === 'hecha' ? 'por_hacer' : t.estado
     setHecha(!hecha)
     try {
       await api(`/api/tareas/${t.id}`, { method: 'PATCH', body: JSON.stringify({ estado: nuevo }) })
-      // El anfitrión puede celebrarlo (la mascota de Qillqa, 2026-11-24).
-      if (nuevo === 'hecha') window.dispatchEvent(new Event('qillqa:logro'))
+      if (nuevo === 'hecha') {
+        // El anfitrión puede celebrarlo (la mascota de Qillqa, 2026-11-24).
+        window.dispatchEvent(new Event('qillqa:logro'))
+        avisoBreve('Hecha.', {
+          etiqueta: 'Deshacer',
+          alHacer: () => {
+            setHecha(false)
+            void api(`/api/tareas/${t.id}`, { method: 'PATCH', body: JSON.stringify({ estado: antes }) })
+              .then(() => avisoBreve('Deshecho.'), () => avisoBreve('No se pudo deshacer.'))
+              .then(avisarCambio)
+          },
+        })
+        // La marca se dibuja y el título se tacha antes de que la lista se lleve la fila.
+        if (!sinMovimiento()) await new Promise((r) => window.setTimeout(r, DURA_MARCA))
+      }
       avisarCambio()
     } catch (e) {
       setHecha(hecha)
@@ -57,24 +89,33 @@ export function CirculoHecha({ t, hecha, alternar, soloLectura }: {
           aria-label={hecha ? `Reabrir «${t.titulo}»` : `Marcar hecha «${t.titulo}»`}
           sx={{
             // 2026-10-19: el círculo sin relleno; solo el borde dice la prioridad.
-            mt: 0.1, width: 24, height: 24, border: '1.5px solid', borderColor: t.prioridad === 'normal' || t.prioridad === 'baja' ? PALETA.bordeFuerte : color,
-            bgcolor: hecha ? PALETA.exito : 'transparent', color: PALETA.sobrePrimario,
-            '&:hover': { bgcolor: hecha ? PALETA.exito : `${PALETA.exito}22`, '& svg': { opacity: 1 } },
+            mt: 0.1, width: 24, height: 24, border: '1.5px solid', borderColor: hecha ? PALETA.exito : t.prioridad === 'normal' || t.prioridad === 'baja' ? PALETA.bordeFuerte : color,
+            bgcolor: hecha ? PALETA.exito : 'transparent', color: hecha ? PALETA.sobrePrimario : PALETA.exito,
+            transition: 'background-color 180ms, border-color 180ms, transform 120ms',
+            '& path': { strokeDasharray: 14, strokeDashoffset: hecha ? 0 : 14, opacity: hecha ? 1 : 0, transition: 'stroke-dashoffset 220ms cubic-bezier(.2, .7, .2, 1) 40ms, opacity 120ms' },
+            '&:hover': { bgcolor: hecha ? PALETA.exito : `${PALETA.exito}22`, '& path': { strokeDashoffset: 0, opacity: hecha ? 1 : 0.7 } },
+            '&:active': { transform: 'scale(.9)' },
+            '@media (prefers-reduced-motion: reduce)': { transition: 'none', '& path': { transition: 'none' }, '&:active': { transform: 'none' } },
             // Redondo y de 24 px también con el dedo (el tema sube los botones de icono a 36 px con esquinas de 8): el toque
             // crece a 44 px por fuera, sin agrandar el círculo.
             p: 0, borderRadius: '50%', position: 'relative',
             '@media (pointer: coarse)': { minWidth: 24, minHeight: 24, p: 0, borderRadius: '50%', '&::before': { content: '""', position: 'absolute', inset: -10 } },
           }}
         >
-          <CheckIcon sx={{ fontSize: 16, opacity: hecha ? 1 : 0, color: hecha ? PALETA.sobrePrimario : PALETA.exito }} />
+          {/* La marca se dibuja: el trazo corre de su largo a cero (2026-12-13). */}
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden>
+            <path d="M2.5 7.4 5.6 10.4 11.5 3.9" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
         </IconButton>
       </span>
     </Tooltip>
   )
 }
 
-export default function FilaTarea({ t, alAbrir, soloLectura, conResponsable = true, compacta = false, titulo }: {
+export default function FilaTarea({ t, alAbrir, soloLectura, conResponsable = true, compacta = false, titulo, orden }: {
   t: Tarea; alAbrir: () => void; soloLectura?: boolean; conResponsable?: boolean; compacta?: boolean
+  /** Su lugar en el grupo: las filas entran una tras otra (sin él, sin entrada). */
+  orden?: number
   /** Qué mostrar en vez del título entero (las del trámite se leen cortas, 2026-10-19). */
   titulo?: ReactNode
 }) {
@@ -82,20 +123,24 @@ export default function FilaTarea({ t, alAbrir, soloLectura, conResponsable = tr
   const cerrada = t.estado === 'hecha' || t.estado === 'cancelada'
 
   const hechos = t.checklist.filter((c) => c.hecha).length
+  const plazo = plazoEscrito(t)
+  const tachada = hecha || cerrada
   return (
-    <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.25, px: 1, py: compacta ? 0.9 : 1, borderBottom: '1px solid', borderColor: compacta ? PALETA.borde : 'divider', borderRadius: 1, '&:hover': { bgcolor: 'action.hover' } }}>
+    <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.25, px: { xs: 1.5, sm: 2 }, py: compacta ? 1 : 1.25, borderBottom: '1px solid', borderColor: compacta ? PALETA.borde : 'divider', ...filaVelo, ...(orden === undefined ? {} : entrada(orden)) }}>
       <CirculoHecha t={t} hecha={hecha} alternar={alternar} soloLectura={soloLectura} />
       <ButtonBase onClick={alAbrir} sx={{ flex: 1, minWidth: 0, minHeight: 24, display: 'block', textAlign: 'left', borderRadius: 1 }}>
         <Typography sx={{
-          fontSize: 14, lineHeight: 1.4, textDecoration: hecha || cerrada ? 'line-through' : 'none', color: hecha || cerrada ? 'text.secondary' : 'text.primary', overflowWrap: 'anywhere',
+          // El tachado llega con transición: la raya siempre está y solo cambia su color (2026-12-13).
+          fontSize: 14, lineHeight: 1.4, textDecoration: 'line-through', textDecorationColor: tachada ? 'currentColor' : 'transparent', color: tachada ? 'text.secondary' : 'text.primary', overflowWrap: 'anywhere',
+          transition: 'color 180ms, text-decoration-color 180ms', '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
           ...(compacta ? { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' } : {}),
         }}>
           {titulo ?? t.titulo}
         </Typography>
         <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 1.25, rowGap: 0.25, mt: 0.25, fontSize: 12, color: 'text.secondary', '&:empty': { display: 'none' } }}>
-          {t.vence_fecha && (
-            <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.25, color: t.vencida ? PALETA.error : t.vence_fecha === isoDia(new Date()) ? PALETA.exito : 'inherit', fontWeight: t.vencida ? 600 : 400 }}>
-              <EventOutlinedIcon sx={{ fontSize: 14 }} />{textoPlazo(t.vence_fecha, t.vence_hora, isoDia(new Date()))}
+          {plazo && (
+            <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.25, ...(tachada ? {} : { color: colorTramo(plazo.tramo), fontWeight: plazo.tramo === 'al_dia' ? 400 : 600 }) }}>
+              <EventOutlinedIcon sx={{ fontSize: 14 }} />{tachada && t.vence_fecha ? textoPlazo(t.vence_fecha, t.vence_hora, isoDia(new Date())) : plazo.texto}
             </Box>
           )}
           {t.estado !== 'por_hacer' && !hecha && (

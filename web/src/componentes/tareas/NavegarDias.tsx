@@ -15,7 +15,7 @@ import ArrowDropDownIcon from '@mui/icons-material/ArrowDropDown'
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
 
-export default function NavegarDias<V extends string>({ vista, vistas, titulo, alMover, alHoy, alVista, etiqueta, sinFechas = false, children }: {
+export default function NavegarDias<V extends string>({ vista, vistas, titulo, alMover, alHoy, alVista, etiqueta, sinFechas = false, sinTitulo = false, children }: {
   vista: V
   vistas: readonly (readonly [V, string])[]
   titulo: string
@@ -26,12 +26,14 @@ export default function NavegarDias<V extends string>({ vista, vistas, titulo, a
   etiqueta: string
   /** Se ve todo: sin flechas ni «Hoy» (no hay días que mover). */
   sinFechas?: boolean
+  /** El título lo dice otra pieza de la pantalla (la franja de la Agenda, 2026-12-13): aquí solo las flechas y las vistas. */
+  sinTitulo?: boolean
   /** Junto al título: cuántas se ven. */
   children?: React.ReactNode
 }) {
   const [menu, setMenu] = useState<HTMLElement | null>(null)
   return (
-    <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, flex: 1, minWidth: 0, flexBasis: { xs: '100%', sm: 0 } }}>
+    <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, minWidth: 0, ...(sinTitulo ? { flex: '0 1 auto', justifyContent: 'space-between', flexBasis: { xs: '100%', sm: 'auto' } } : { flex: 1, flexBasis: { xs: '100%', sm: 0 } }) }}>
       <Box sx={{ display: 'flex', alignItems: 'center' }}>
         {!sinFechas && (
           <>
@@ -52,10 +54,12 @@ export default function NavegarDias<V extends string>({ vista, vistas, titulo, a
           ))}
         </Menu>
       </Box>
+      {!sinTitulo && (
       <Box sx={{ flex: 1, minWidth: 150, flexBasis: { xs: '100%', sm: 'auto' }, order: { xs: 3, sm: 0 }, display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', columnGap: 1 }}>
         <Typography component="h2" sx={{ fontSize: { xs: 16, sm: 20 }, fontWeight: 600, '&::first-letter': { textTransform: 'uppercase' } }}>{titulo}</Typography>
         {children}
       </Box>
+      )}
       <ToggleButtonGroup size="small" exclusive value={vista} onChange={(_, v: V | null) => v && alVista(v)} aria-label={etiqueta} sx={{ display: { xs: 'none', sm: 'inline-flex' } }}>
         {vistas.map(([v, nombre]) => <ToggleButton key={v} value={v} sx={{ textTransform: 'none', px: 1.5, whiteSpace: 'nowrap' }}>{nombre}</ToggleButton>)}
       </ToggleButtonGroup>

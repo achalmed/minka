@@ -8,7 +8,7 @@
  * Partes (Punku) y las Próximas fechas (Qillqa): encabezado de 44 px con ícono de 20, título de 14 en 600 y la cifra
  * a la derecha; filas de una línea con «…» y la hora o el plazo en una columna fija de 76 px, para que todo alinee.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import Box from '@mui/material/Box'
 import Typography from '@mui/material/Typography'
@@ -18,7 +18,7 @@ import Skeleton from '@mui/material/Skeleton'
 import EventNoteOutlinedIcon from '@mui/icons-material/EventNoteOutlined'
 import ChecklistOutlinedIcon from '@mui/icons-material/ChecklistOutlined'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
-import { api, PALETA } from '@qillqa/tiqsi'
+import { api, PALETA, FICHA } from '@qillqa/tiqsi'
 import { useAlCambiar } from './datos'
 import { textoCruces } from './organizar'
 import { horaDe, tituloDia, desdeIso, isoDia, textoPlazo } from './calendario'
@@ -27,7 +27,7 @@ import MarcaCruce, { LineaAtencion } from './MarcaCruce'
 import { tituloAgenda } from './rotuloAgenda'
 import { COLOR_TIPO, puedeEscribir, type Choque, type EventoAgenda, type Tarea } from './tipos'
 
-interface Hoy {
+export interface Hoy {
   fecha: string
   eventos: EventoAgenda[]
   choques: Choque[]
@@ -57,16 +57,20 @@ function Encabezado({ icono, texto, n, ruta }: { icono: React.ReactNode; texto: 
   )
 }
 
-export default function PanelHoy({ compacto, alAbrirTarea, alAbrirEvento }: {
+export default function PanelHoy({ compacto, alAbrirTarea, alAbrirEvento, alLeer }: {
   compacto?: boolean
   alAbrirTarea?: (t: Tarea) => void
   alAbrirEvento?: (e: EventoAgenda) => void
+  /** Cada vez que llega el día (2026-12-13): quien lo muestra cuenta en su franja lo que hay. */
+  alLeer?: (h: Hoy) => void
 }) {
   const navegar = useNavigate()
   const [hoy, setHoy] = useState<Hoy | null>(null)
   const [error, setError] = useState('')
+  const avisarLectura = useRef(alLeer)
+  avisarLectura.current = alLeer
   const leer = useCallback(() => {
-    api<Hoy>('/api/agenda/hoy').then((h) => { setHoy(h); setError('') }).catch((e) => setError(e instanceof Error ? e.message : 'No se pudo leer el día.'))
+    api<Hoy>('/api/agenda/hoy').then((h) => { setHoy(h); setError(''); avisarLectura.current?.(h) }).catch((e) => setError(e instanceof Error ? e.message : 'No se pudo leer el día.'))
   }, [])
   useEffect(leer, [leer])
   useAlCambiar(leer)
@@ -81,7 +85,7 @@ export default function PanelHoy({ compacto, alAbrirTarea, alAbrirEvento }: {
 
   return (
     <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', md: '2fr 3fr' } }}>
-      <Box sx={{ border: '1px solid', borderColor: PALETA.borde, borderRadius: 3, bgcolor: 'background.paper', overflow: 'hidden', alignSelf: 'start', pb: 0.75 }}>
+      <Box sx={{ ...FICHA, overflow: 'hidden', alignSelf: 'start', pb: 0.75 }}>
         <Encabezado icono={<EventNoteOutlinedIcon fontSize="small" />} texto={hoy ? `Agenda de hoy · ${tituloDia(desdeIso(hoy.fecha))}` : 'Agenda de hoy'} n={hoy?.eventos.length ?? 0} ruta="/agenda?vista=dia" />
         {!hoy && <Box sx={{ p: 2 }}><Skeleton /><Skeleton width="60%" /></Box>}
         {/* 2026-10-19 (Edison: «la notificación en amarillo es muy grande»; el triángulo «se ve feo»): una
@@ -113,8 +117,8 @@ export default function PanelHoy({ compacto, alAbrirTarea, alAbrirEvento }: {
           </ButtonBase>
         ))}
       </Box>
-      <Box sx={{ border: '1px solid', borderColor: PALETA.borde, borderRadius: 3, bgcolor: 'background.paper', overflow: 'hidden', alignSelf: 'start', pb: 0.75 }}>
-        <Encabezado icono={<ChecklistOutlinedIcon fontSize="small" />} texto={vencidas ? `Mis tareas de hoy · ${vencidas} vencida(s)` : 'Mis tareas de hoy'} n={hoy?.tareas.length ?? 0} />
+      <Box sx={{ ...FICHA, overflow: 'hidden', alignSelf: 'start', pb: 0.75 }}>
+        <Encabezado icono={<ChecklistOutlinedIcon fontSize="small" />} texto={vencidas ? `Mis tareas de hoy · ${vencidas} ${vencidas === 1 ? 'vencida' : 'vencidas'}` : 'Mis tareas de hoy'} n={hoy?.tareas.length ?? 0} />
         {!hoy && <Box sx={{ p: 2 }}><Skeleton /><Skeleton width="70%" /></Box>}
         {hoy && hoy.tareas.length === 0 && <Typography variant="body2" color="text.secondary" sx={{ px: 2, py: 1.5 }}>Nada pendiente para hoy.</Typography>}
         {hoy?.tareas.slice(0, max).map((t) => <FilaTarea key={t.id} t={t} alAbrir={() => abrirT(t)} soloLectura={!puedeEscribir()} conResponsable={false} compacta />)}

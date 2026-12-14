@@ -43,6 +43,8 @@ MIGRACIONES = (
     "ALTER TABLE tareas ADD COLUMN IF NOT EXISTS titulo_auto text NOT NULL DEFAULT ''",
     # Lo por confirmar que la secretaria pone en el calendario, tenue y con su etiqueta (2026-11-24).
     "ALTER TABLE agenda_eventos ADD COLUMN IF NOT EXISTS puesta_en_calendario boolean NOT NULL DEFAULT false",
+    # Reservado: solo su autor y su responsable lo ven, y no sale ningún aviso hasta publicarlo (2026-12-09).
+    "ALTER TABLE agenda_eventos ADD COLUMN IF NOT EXISTS privado boolean NOT NULL DEFAULT false",
     # El nombre viejo sale de los datos (2026-10-22, fase 10.4; propuesta §8.9): idempotente, al arrancar; el corte lo aplica
     # sobre los datos de producción y su vuelta atrás es restaurar el respaldo del corte.
     "UPDATE tareas SET origen = 'qillqa' WHERE origen = 'sgdp'",

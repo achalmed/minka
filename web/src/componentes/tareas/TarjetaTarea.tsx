@@ -4,7 +4,7 @@
  * plazo y sus pasos, que se marcan ahí mismo. Lo demás, en «Abrir formulario». Cada cambio es un `PATCH` de solo ese dato,
  * con la versión (409 si otra persona la cambió). El marco, en `TarjetaRapida.tsx`.
  */
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import Checkbox from '@mui/material/Checkbox'
@@ -27,7 +27,7 @@ import { api, avisar, PALETA } from '@qillqa/tiqsi'
 import { EN_UNA_LINEA } from './AccionesSolicitud'
 import { sxConfirmar } from './AccionesActividad'
 import { avisoBreve } from './apoyo'
-import { isoDia, textoPlazo, tituloDia, desdeIso } from './calendario'
+import { isoDia, mostrarRelacionados, textoPlazo, tituloDia, desdeIso } from './calendario'
 import { colorCuadrante, cuadranteDeTarea, fondoCuadrante, nombreCuadrante } from './coloresTarea'
 import { avisarCambio, mensajeError } from './datos'
 import { cambioPara, esAutomatica, esDeAgenda, partesTitulo } from './organizar'
@@ -122,6 +122,9 @@ export default function TarjetaTarea({ tareas, id, alCerrar, alIr, alFormulario,
   const i = id === null ? -1 : tareas.findIndex((x) => x.id === id)
   const t = i >= 0 ? tareas[i] : null
   const c = t ? cuadranteDeTarea(t) : 'despues'
+  // Lo vinculado a la tarea (el documento, el recibido, el contacto) se ve en el panel de su módulo.
+  const vinculados = (t?.vinculos ?? []).map((v) => v.id).join('|')
+  useEffect(() => { if (vinculados) mostrarRelacionados(vinculados.split('|').map((id) => ({ id }))) }, [vinculados])
   const { que, asunto } = partesTitulo(t?.titulo ?? '')
   const cambiar = async (cuerpo: object, local: Partial<Tarea>, aviso: string): Promise<boolean> => {
     if (!t) return false
@@ -130,7 +133,17 @@ export default function TarjetaTarea({ tareas, id, alCerrar, alIr, alFormulario,
     try {
       const nueva = await api<Tarea>(`/api/tareas/${t.id}`, { method: 'PATCH', body: JSON.stringify({ ...cuerpo, version: t.version }) })
       alCambiarLocal(t.id, nueva)
-      if (aviso) avisoBreve(aviso)
+      // El cambio se deshace desde el aviso (2026-12-13): los mismos campos, con el valor de antes.
+      const atras = Object.fromEntries(Object.keys(cuerpo).filter((k) => k in antes).map((k) => [k, (antes as unknown as Record<string, unknown>)[k]]))
+      if (aviso) avisoBreve(aviso, Object.keys(atras).length ? {
+        etiqueta: 'Deshacer',
+        alHacer: () => {
+          alCambiarLocal(antes.id, atras as Partial<Tarea>)
+          void api<Tarea>(`/api/tareas/${antes.id}`, { method: 'PATCH', body: JSON.stringify({ ...atras, version: nueva.version }) })
+            .then((vuelta) => { alCambiarLocal(antes.id, vuelta); avisoBreve('Deshecho.'); avisarCambio() },
+              () => { alCambiarLocal(antes.id, nueva); avisoBreve('No se pudo deshacer.') })
+        },
+      } : undefined)
       avisarCambio()
       return true
     } catch (e) {

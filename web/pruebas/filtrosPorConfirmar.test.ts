@@ -58,3 +58,16 @@ test('cada filtro puesto es una pastilla que dice qué quita', () => {
     { clave: 'choque', texto: 'Chocan con otra actividad' },
   ])
 })
+
+test('en el calendario: solo las puestas, solo las que no, o todas', () => {
+  const l = [
+    { id: 1, inicio: '2026-12-14T08:30:00-05:00', tipo: 'reunion', puesta_en_calendario: true },
+    { id: 2, inicio: '2026-12-14T11:00:00-05:00', tipo: 'reunion', puesta_en_calendario: false },
+    { id: 3, inicio: '2026-12-15T09:00:00-05:00', tipo: 'reunion' },
+  ]
+  assert.deepEqual(filtrar(l, { ...SIN_FILTROS, calendario: 'en' }).map((e) => e.id), [1])
+  assert.deepEqual(filtrar(l, { ...SIN_FILTROS, calendario: 'fuera' }).map((e) => e.id), [2, 3])
+  assert.equal(filtrar(l, SIN_FILTROS).length, 3)
+  assert.equal(puestos({ ...SIN_FILTROS, calendario: 'fuera' }), 1)
+  assert.deepEqual(pastillas({ ...SIN_FILTROS, calendario: 'en' }, {}), [{ clave: 'calendario', texto: 'En el calendario' }])
+})

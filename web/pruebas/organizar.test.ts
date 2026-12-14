@@ -3,7 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  contarClases, esPrioritaria, filtrarClase, gruposPendientes, lineaAutoria, ordenColumna, resumenMias, separarTramite, textoCruces, tituloCorto,
+  contarClases, esPrioritaria, filtrarClase, gruposPendientes, lineaAutoria, ordenColumna, resumenMias, resumenPlazos, separarTramite, textoCruces, tituloCorto,
 } from '../src/componentes/tareas/organizar.ts'
 import type { Tarea } from '../src/componentes/tareas/tipos.ts'
 
@@ -23,7 +23,7 @@ test('el tablero filtra por clase y deja las automáticas al final', () => {
   assert.deepEqual(ordenColumna(ts).map((x) => x.id), [2, 3, 1])
 })
 
-test('«Mis tareas»: cuatro grupos, lo prioritario primero, y las cuentas', () => {
+test('«Mis tareas»: grupos por plazo, lo prioritario primero, y las cuentas', () => {
   const hoy = '2026-10-18'
   const ts = [
     t(1, { vencida: true, vence_fecha: '2026-10-15' }),
@@ -33,12 +33,19 @@ test('«Mis tareas»: cuatro grupos, lo prioritario primero, y las cuentas', () 
     t(5),
     t(6, { estado: 'hecha', cerrada_en: '2026-10-17T10:00:00-05:00' }),
     t(7, { importante: true }),
+    t(8, { vence_fecha: '2026-10-25' }),
+    t(12, { vence_fecha: '2026-10-20', vence_hora: '15:00' }),
+    t(13, { vence_fecha: '2026-10-20', vence_hora: '09:00' }),
   ]
   const g = gruposPendientes(ts, hoy)
-  assert.deepEqual(g.map((x) => x.titulo), ['Vencidas', 'Hoy', 'Próximas', 'Sin fecha'])
+  assert.deepEqual(g.map((x) => x.titulo), ['Vencidas', 'Hoy', 'Próximos 7 días', 'Después', 'Sin fecha'])
   assert.deepEqual(g[1].tareas.map((x) => x.id), [3, 2])
-  assert.deepEqual(g[3].tareas.map((x) => x.id), [7, 5])
-  assert.deepEqual(resumenMias(ts), { pendientes: 6, prioritarias: 2, hechas: 1 })
+  // Con fecha, lo que vence antes va primero, y la hora desempata; el séptimo día todavía es de la semana.
+  assert.deepEqual(g[2].tareas.map((x) => x.id), [13, 12, 8])
+  assert.deepEqual(g[3].tareas.map((x) => x.id), [4])
+  assert.deepEqual(g[4].tareas.map((x) => x.id), [7, 5])
+  assert.deepEqual(resumenMias(ts), { pendientes: 9, prioritarias: 2, hechas: 1 })
+  assert.deepEqual(resumenPlazos(ts, hoy), { pendientes: 9, vencidas: 1, hoy: 2 })
   assert.equal(esPrioritaria(t(9, { prioridad: 'alta' })), true)
   // Una automática nace importante: solo es prioritaria si además apremia.
   assert.equal(esPrioritaria(t(10, { origen: 'automatica', importante: true, cuadrante: 'planificar' })), false)

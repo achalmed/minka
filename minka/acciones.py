@@ -364,6 +364,15 @@ def con_zona(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=svc.zona())
 
 
+def visibles_para(usuario_id: int | None):
+    """Condición de visibilidad de un evento (2026-12-09): lo publicado, y además lo reservado de
+    quien lo creó o lo tiene a cargo. Sin usuario, solo lo publicado."""
+    publicado = EventoAgenda.privado.is_(False)
+    if usuario_id is None:
+        return publicado
+    return or_(publicado, EventoAgenda.creado_por == usuario_id, EventoAgenda.responsable_id == usuario_id)
+
+
 def validar_evento(datos) -> None:
     if datos.tipo not in ar.TIPOS:
         raise Rechazo(f"Tipo de evento desconocido: {datos.tipo}.")
@@ -459,7 +468,8 @@ async def crear_evento(sesion, datos, u, origen: str | None = None) -> dict:
     """Un evento nuevo con lo de `datos` (`EventoEntrada`): sus participantes, sus vínculos y su anuncio (lo confirmado,
     `evento.creado`; lo por confirmar, `evento.solicitado`). Hace commit y devuelve la ficha."""
     validar_evento(datos)
-    e = EventoAgenda(creado_por=u.id, actualizado_por=u.id, excepciones=[])
+    e = EventoAgenda(creado_por=u.id, actualizado_por=u.id, excepciones=[],
+                     privado=bool(getattr(datos, "privado", False)))
     if origen:
         e.origen = origen
     aplicar_evento(e, datos)
@@ -469,6 +479,26 @@ async def crear_evento(sesion, datos, u, origen: str | None = None) -> dict:
     await svc.poner_vinculos(sesion, f"evento:{e.id}", datos.vinculos, u.id)
     await svc.anunciar_evento(sesion, e, u)
     await sesion.commit()
+    return await ficha_evento(sesion, e)
+
+
+async def reservar_evento(sesion, e: EventoAgenda, privado: bool, u) -> dict:
+    """Reserva el evento (solo lo ven su autor y su responsable, y no sale ningún aviso) o lo publica
+    (2026-12-09). Publicarlo lo anuncia por primera vez, como si se acabara de crear: por eso el
+    anuncio va DESPUÉS de bajar la marca. Volver a reservarlo no retira el aviso que ya salió.
+    Solo su autor o su responsable lo cambian. Devuelve la ficha."""
+    if u.id not in (e.creado_por, e.responsable_id):
+        raise SinPermiso("Reservar o publicar la actividad corresponde a quien la creó o la tiene a cargo.")
+    if bool(e.privado) == bool(privado):
+        return await ficha_evento(sesion, e)
+    e.privado = bool(privado)
+    e.actualizado_por = u.id
+    if not privado:
+        await svc.anunciar_evento(sesion, e, u, clave=f"evento:{e.id}:publicado")
+    await sesion.commit()
+    await sesion.refresh(e)   # el commit expira el objeto; sin esto, armar la ficha lee la base fuera de contexto
+    if not privado:
+        await svc.propagar(f"evento:{e.id}")   # mientras estuvo reservada no se movió: su tarjeta se pone al día ahora
     return await ficha_evento(sesion, e)
 
 
@@ -595,7 +625,7 @@ async def poner_en_calendario(sesion, ids: list[int], puesta: bool) -> list[int]
     return list((await sesion.execute(select(EventoAgenda.id).where(cond).order_by(EventoAgenda.id))).scalars().all())
 
 
-async def por_confirmar(sesion, descartadas: bool = False, choques=None) -> list[dict]:
+async def por_confirmar(sesion, descartadas: bool = False, choques=None, visible_para: int | None = None) -> list[dict]:
     """La lista «Por confirmar»: las fichas de lo solicitado que aún no está en el calendario (o, con `descartadas`,
     lo descartado en los últimos 60 días), por fecha, cada una con `pasado` y `choques` (lo que ya ocupa esa hora en la
     agenda confirmada, si se pasa `choques`: una función asíncrona (evento, ficha) → lista)."""
@@ -604,6 +634,7 @@ async def por_confirmar(sesion, descartadas: bool = False, choques=None) -> list
         cond = and_(EventoAgenda.estado == "descartado", EventoAgenda.actualizado_en >= ahora - timedelta(days=60))
     else:
         cond = and_(EventoAgenda.estado == ar.POR_CONFIRMAR, EventoAgenda.inicio >= ahora - timedelta(days=DIAS_ATRAS_POR_CONFIRMAR))
+    cond = and_(cond, visibles_para(visible_para))
     filas = list((await sesion.execute(select(EventoAgenda).where(cond).order_by(EventoAgenda.inicio).limit(300))).scalars().all())
     datos = await svc.serializar_eventos(sesion, filas)
     remitentes = await _remitentes_de(datos.values())

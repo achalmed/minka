@@ -54,7 +54,15 @@ export async function cambiarEstado(e: EventoAgenda, estado: string, alcance: Al
   if (deFecha) await api(`/api/agenda/eventos/${e.id}/ocurrencia`, { method: 'POST', body: JSON.stringify({ fecha: e.ocurrencia, estado, alcance }) })
   else await api(`/api/agenda/eventos/${e.id}/estado`, { method: 'POST', body: JSON.stringify({ estado }) })
   if (estado !== 'propuesto') anunciarSolicitudes({ ids: [e.id], cambio: null, sale: estado === 'descartado' })
-  avisoBreve(HECHO[estado] ?? 'Estado cambiado.')
+  // Lo simple se deshace desde el propio aviso (2026-12-13): vuelve al estado de antes. Una fecha de una serie, no:
+  // su vuelta atrás depende del alcance y se hace desde su menú.
+  const antes = e.estado
+  const deshacer = !deFecha && antes && antes !== estado ? {
+    etiqueta: 'Deshacer',
+    alHacer: () => void api(`/api/agenda/eventos/${e.id}/estado`, { method: 'POST', body: JSON.stringify({ estado: antes }) })
+      .then(() => { avisoBreve('Deshecho.'); avisarCambio() }, () => avisoBreve('No se pudo deshacer.')),
+  } : undefined
+  avisoBreve(HECHO[estado] ?? 'Estado cambiado.', deshacer)
   avisarCambio()
 }
 

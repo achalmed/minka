@@ -72,8 +72,9 @@ def _sin_red(monkeypatch):
     async def poner_vinculos(_s, origen, destinos, _u):
         llamadas["vinculos"].append((origen, list(destinos)))
 
-    async def anunciar_evento(_s, e, _u):
+    async def anunciar_evento(_s, e, _u, clave=None):
         llamadas["anunciados"].append(e.estado)
+        llamadas.setdefault("claves", []).append(clave)
 
     async def anunciar_recibidos(_s, e, _u, destinos=None, solo_para_agendar=False):
         llamadas["recibidos"].append((e.id, destinos))
@@ -141,3 +142,30 @@ def test_la_misma_citacion_solo_se_vincula(monkeypatch):
     eid, anunciado, propagar = asyncio.run(ac._escribir(s, c, {}, {}, "entrada:79", SimpleNamespace(id=4), TZ))
     assert (eid, anunciado, propagar, e.version) == (153, False, [], 3)
     assert llamadas["vinculos"] == [("evento:153", ["entrada:79"])]
+
+
+# --- la respuesta a un documento nuestro (2026-12-11) ----------------------------------------------------------------
+
+def test_la_respuesta_que_concede_la_reunion_la_confirma_y_la_anuncia_como_agendada(monkeypatch):
+    """El caso del 2026-12-11: el oficio del despacho pidió la reunión (quedó por confirmar, vinculada a él) y la entidad
+    la concede. No nace otra: la misma queda confirmada, con el recibido vinculado, y se cuenta como lo agendado."""
+    llamadas = _sin_red(monkeypatch)
+    emitidos = []
+    monkeypatch.setattr(svc, "emitir_cambio_evento", lambda _s, e, antes, inicio_antes, _u: emitidos.append((antes, inicio_antes)))
+    e = _evento(id=254, titulo="Reunión con la UGEL", tipo="semana_representacion", estado="propuesto", recurrencia=None,
+                inicio=datetime(2026, 12, 14, 11, 0, tzinfo=TZ), fin=datetime(2026, 12, 14, 12, 0, tzinfo=TZ), lugar="UGEL",
+                descripcion="Detectado en OF-0282", origen="detectado", externo_id="doc:602:2026-12-14T11:00", version=2)
+    s = Sesion(e)
+    c = ac.Candidata(254, e.titulo, e.tipo, e.estado, e.inicio, e.fin, False, e.lugar, e.descripcion, vinculos=("doc:602",))
+    act = {"titulo": "Reunión de trabajo solicitada por el despacho (Oficio N° 0282)", "inicio": "2026-12-14 11:00",
+           "lugar": "Despacho de la Dirección de la UGEL", "responde_a": "doc:602", "confirma": True,
+           "documento": "Oficio N° 002729-2026"}
+    cambios = ac.cambios_para(c, act, TZ)
+    eid, anunciado, propagar = asyncio.run(ac._escribir(s, c, cambios, act, "entrada:358", SimpleNamespace(id=2), TZ))
+    assert (eid, anunciado, propagar, s.nuevos) == (254, True, ["evento:254"], [])
+    assert (e.estado, e.lugar, e.version) == ("confirmado", "Despacho de la Dirección de la UGEL", 3)
+    assert e.descripcion.endswith("Confirmada por la entidad con Oficio N° 002729-2026.")
+    assert emitidos == [("propuesto", None)]   # confirmar no es reprogramar: lo cuenta `evento.creado`
+    assert llamadas["anunciados"] == ["confirmado"] and llamadas["claves"] == ["evento:254:creado:v3"]
+    # El recibido se vincula ANTES de anunciar (va con su aviso) y `_vincular` no lo cuenta por su lado.
+    assert llamadas["vinculos"] == [("evento:254", ["entrada:358"])] and llamadas["recibidos"] == []
