@@ -30,7 +30,7 @@ mismos cuerpos que la pantalla (`minka/acciones.py`). Cada una devuelve la ficha
                   ficha_programacion(datos)                 (esa programación en UNA imagen PNG; 2026-11-14)
 
 `crear` (idempotente, para las reglas) y `por_confirmar` (la lectura breve) siguen como estaban. Lo que el modelo no
-tiene no se ofrece: actas y acuerdos de una reunión, avance en porcentaje, confirmar la asistencia de un participante,
+tiene no se ofrece: actas y acuerdos de una reunión, avance en porcentaje,
 y el motivo de un rechazo (se recibe y no se guarda). Una serie (lo que se repite) no se reprograma ni se cancela por
 aquí: se hace desde la Agenda, que deja elegir la fecha.
 """
@@ -1111,6 +1111,30 @@ async def al_recibido(evento) -> None:
     async with SesionMinka() as sesion:
         await agenda_detectada.proponer_de_entrada(sesion, ficha, SimpleNamespace(id=quien) if quien else None)
         await sesion.commit()
+    await respuesta_de_invitado(ficha.get("responde_a_documento_id"), entrada_id, ficha.get("respuesta_tipo"), quien)
+
+
+async def respuesta_de_invitado(doc_id: int | None, entrada_id: int | None, respuesta_tipo: str | None,
+                                usuario_id: int | None = None, cambio: str | None = None) -> list[int]:
+    """Un recibido contesta el oficio `doc_id` de la entidad (2026-12-15, minka/respuestas.py): si dice que confirma, que
+    no asistirá o que pide reprogramar, eso queda como la respuesta de ese invitado en cada actividad próxima vinculada al
+    oficio, con el recibido como fuente. Lo que puso una persona no se pisa. Nunca falla: → los ids de las actividades."""
+    import logging
+
+    from minka import respuestas as rs
+    from minka.db import SesionMinka
+
+    estado = rs.de_documento(respuesta_tipo, cambio)
+    if not doc_id or not estado:
+        return []
+    try:
+        async with SesionMinka() as sesion:
+            ids = await rs.al_responder(sesion, int(doc_id), entrada_id, estado, usuario_id)
+            await sesion.commit()
+        return ids
+    except Exception:  # noqa: BLE001: la respuesta es un dato más; el registro del recibido no depende de ella
+        logging.getLogger("qillqa.tareas").exception("No se pudo anotar la respuesta del recibido %s al oficio %s", entrada_id, doc_id)
+        return []
 
 
 async def resolver_tarea(ident: str) -> dict | None:
@@ -1207,6 +1231,8 @@ AGENDA_V1 = _Superficie("agenda.v1", ("evento", "parecido", "reunion_parecida", 
                                       "del_periodo", "actividades_de", "cambiar_actividad", "crear_actividad", "ficha",
                                       # lo que un documento cambia en la agenda (2026-11-11)
                                       "cambio_propuesto", "aplicar_cambio",
+                                      # la respuesta de un invitado, por el recibido que contesta su oficio (2026-12-15)
+                                      "respuesta_de_invitado",
                                       # lo que hace el bot (2026-11-10)
                                       "solicitar", "confirmar", "rechazar", "reprogramar", "cancelar", "detalle_evento",
                                       "solicitudes", "programacion_del_dia",

@@ -134,10 +134,18 @@ async def situaciones_de(destinos: set[str]) -> dict[str, dict]:
         return {}
 
 
-def _vinculo(destino: str, nombres: dict[str, str], situaciones: dict[str, dict]) -> dict:
-    """Un vínculo como lo lee la pantalla: su clave, su nombre vigente y, si tiene trámite, en qué va."""
+def _vinculo(destino: str, nombres: dict[str, str], situaciones: dict[str, dict], respuestas: dict[str, dict] | None = None,
+             cuentas: dict[int, str] | None = None) -> dict:
+    """Un vínculo como lo lee la pantalla: su clave, su nombre vigente y, si tiene trámite, en qué va. En una actividad
+    (`respuestas` no es None), cada documento de la entidad es un invitado y lleva su `respuesta` (None: no respondió;
+    2026-12-15, minka/respuestas.py)."""
+    from minka import respuestas as rs
+
     s = situaciones.get(destino)
-    return {"id": destino, "texto": nombres.get(destino, destino), **({"situacion": s} if s else {})}
+    salida = {"id": destino, "texto": nombres.get(destino, destino), **({"situacion": s} if s else {})}
+    if respuestas is not None and rs.es_invitado(destino):
+        salida["respuesta"] = rs.para_mostrar(respuestas.get(destino), cuentas)
+    return salida
 
 
 async def _reservada(entidad: str) -> bool:
@@ -290,8 +298,12 @@ async def serializar_eventos(sesion: AsyncSession, eventos: list[EventoAgenda]) 
     vinc = await vinculos_de(sesion, [f"evento:{i}" for i in ids])
     nombres_v = await etiquetas_de(sesion, {d for lista in vinc.values() for d in lista})
     situaciones_v = await situaciones_de({d for lista in vinc.values() for d in lista})
+    from minka import respuestas as rs
+
+    resp = await rs.de_eventos(sesion, [f"evento:{i}" for i in ids])
     nombres_u = await nombres_usuarios(sesion, {e.responsable_id for e in eventos} | {e.creado_por for e in eventos}
-                                       | {e.actualizado_por for e in eventos})
+                                       | {e.actualizado_por for e in eventos}
+                                       | {r.get("por") for d in resp.values() for r in d.values() if r.get("por")})
     return {
         e.id: {
             "id": e.id,
@@ -312,7 +324,9 @@ async def serializar_eventos(sesion: AsyncSession, eventos: list[EventoAgenda]) 
             "responsable_id": e.responsable_id,
             "responsable": nombres_u.get(e.responsable_id or 0, ""),
             "participantes": part.get(e.id, []),
-            "vinculos": [_vinculo(d, nombres_v, situaciones_v) for d in vinc.get(f"evento:{e.id}", [])],
+            "vinculos": [_vinculo(d, nombres_v, situaciones_v, resp.get(f"evento:{e.id}", {}), nombres_u) for d in vinc.get(f"evento:{e.id}", [])],
+            # Cuántos invitados respondieron y qué (2026-12-15): la confirmación general es `todos`.
+            "asistencia": rs.resumen([resp.get(f"evento:{e.id}", {}).get(d) for d in vinc.get(f"evento:{e.id}", []) if rs.es_invitado(d)]),
             "origen": e.origen,
             "version": e.version,
             "creado_por": e.creado_por,
@@ -661,6 +675,11 @@ async def anunciar_evento(sesion: AsyncSession, e: EventoAgenda, usuario: Usuari
         return   # reservado: nada sale hasta publicarlo (2026-12-09)
     quien = usuario.id if usuario else None
     if e.estado == agenda_reglas.POR_CONFIRMAR:
+        # Lo detectado en un documento NUESTRO (2026-12-15, Edison: «eso no es una solicitud de reunión… nosotros estamos
+        # invitando»): un oficio que emitimos no es nadie pidiéndonos reunión. Espera en «Por confirmar» sin avisar; al
+        # confirmarlo sale como «Agendado». Lo que llega por la Mesa de Partes (vínculo `entrada:`) sí se avisa.
+        if getattr(e, "origen", "") == "detectado" and (getattr(e, "externo_id", "") or "").startswith("doc:"):
+            return
         salida.emitir(sesion, "evento.solicitado", f"evento:{e.id}", datos_solicitud(e),
                       clave=f"evento:{e.id}:solicitado", usuario_id=quien)
         return

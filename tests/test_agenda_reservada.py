@@ -72,6 +72,14 @@ def test_con_cuenta_se_ve_ademas_lo_reservado_propio():
     assert "agenda_eventos.responsable_id = 7" in sql
 
 
+def test_el_interruptor_muestra_todo_sin_mirar_cuenta_ni_privado():
+    """Con el interruptor del despacho (2026-12-14) la condición no filtra por `privado` ni por la cuenta:
+    todo el equipo ve lo reservado, aunque no lo haya creado. Es solo visibilidad de lectura."""
+    sql = _sql(acciones.visibles_para(7, todas=True)).lower()
+    assert "privado" not in sql
+    assert "creado_por" not in sql
+
+
 # --- El interruptor ---------------------------------------------------------------------------------------------------
 
 
@@ -151,3 +159,16 @@ def _es_reservada(tabla):
     async def _consulta(entidad):
         return tabla.get(int(entidad.split(":")[1]), False) if entidad.startswith("evento:") else False
     return _consulta
+
+
+# --- Lo detectado en un oficio nuestro no es una solicitud (2026-12-15) ------------------------------------------------
+def test_lo_detectado_en_un_oficio_propio_no_sale_como_solicitud():
+    s = Sesion()
+    asyncio.run(svc.anunciar_evento(s, evento(privado=False, origen="detectado", externo_id="doc:652:x"), SimpleNamespace(id=3)))
+    assert not s.salidas()
+
+
+def test_lo_detectado_en_un_recibido_si_sale_como_solicitud():
+    s = Sesion()
+    asyncio.run(svc.anunciar_evento(s, evento(privado=False, origen="detectado", externo_id="entrada:265:x"), SimpleNamespace(id=3)))
+    assert [e.tipo for e in s.salidas()] == ["evento.solicitado"]

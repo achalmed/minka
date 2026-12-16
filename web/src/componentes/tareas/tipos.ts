@@ -34,10 +34,38 @@ export interface SituacionVinculo {
   ayuda: string
 }
 
+/** Lo que respondió un invitado a la actividad (2026-12-15; minka/respuestas.py). */
+export interface RespuestaInvitado {
+  estado: 'confirma' | 'reprograma' | 'cancela'
+  medio: string
+  fecha: string
+  nota: string
+  /** «manual» (una persona) o «documento» (el recibido que contestó el oficio). */
+  origen: string
+  /** «entrada:N»: el recibido que respondió. */
+  entrada?: string
+  texto: string
+  medio_texto: string
+  por_nombre: string
+}
+
 export interface Vinculo {
   id: string
   texto: string
   situacion?: SituacionVinculo
+  /** Solo en un documento del despacho vinculado a una actividad (un invitado): null = no respondió. Sin la clave, el
+   *  servidor aún no la conoce (se oculta el control). */
+  respuesta?: RespuestaInvitado | null
+}
+
+/** Cuántos invitados respondieron y qué; `todos`: todos confirmaron (la confirmación general). */
+export interface Asistencia {
+  invitados: number
+  confirma: number
+  reprograma: number
+  cancela: number
+  sin_respuesta: number
+  todos: boolean
 }
 
 export interface PuntoLista {
@@ -163,6 +191,7 @@ export interface Recurrencia {
 
 export interface EventoAgenda {
   id: number
+  asistencia?: Asistencia
   titulo: string
   descripcion: string
   tipo: string
@@ -240,6 +269,8 @@ export interface OpcionesAgenda {
   zona_horaria: string
   yo: number
   puede_escribir: boolean
+  // El interruptor del despacho (2026-12-14): si las reservadas se ven en el calendario para todo el equipo.
+  reservadas_visibles?: boolean
 }
 
 /** «En espera» se llama por lo que es desde el 2026-11-09 (ningún flujo automático la usa): algo que depende de otro. */

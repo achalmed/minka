@@ -13,16 +13,18 @@
  * Lo que no es un archivo (una persona, una institución, otra actividad) se abre en su módulo.
  */
 import Box from '@mui/material/Box'
+import ButtonBase from '@mui/material/ButtonBase'
 import IconButton from '@mui/material/IconButton'
-import Link from '@mui/material/Link'
 import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
 import CloseIcon from '@mui/icons-material/Close'
+import OpenInNewIcon from '@mui/icons-material/OpenInNew'
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined'
 import { Link as RouterLink } from 'react-router'
 import { PALETA, VisorPdf } from '@qillqa/tiqsi'
 import { pdfDeVinculo, rutaVinculo, vinculoRetirado } from './calendario'
-import { Situacion } from './TarjetaRapida'
+import { PuntoSituacion } from './TarjetaRapida'
+import { nombreBreve } from './textoBreve'
 import type { Vinculo } from './tipos'
 
 /** Los vínculos que se pueden leer aquí (los que son un archivo). */
@@ -58,38 +60,39 @@ export default function VisorVinculos({ vinculos, elegido, alElegir, alCerrar, a
   const retirado = v ? vinculoRetirado(v.texto) : ''
   const ruta = v && !retirado ? pdfDeVinculo(v.id) : null
   const ruteo = v ? rutaVinculo(v.id) : null
+  // Lo elegido va siempre entre las pestañas, aunque no sea un archivo.
+  const pestanas = v && !lista.includes(v) ? [...lista, v] : lista
 
   return (
     <Box sx={{ height: alto, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
-      <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.5 }}>
-        <Typography variant="caption" sx={{ flex: 1, minWidth: 0, color: 'text.secondary', overflowWrap: 'anywhere' }}>
-          {v ? v.texto : 'Nada vinculado que leer aquí.'}
-          {v?.situacion && <>{' · '}<Situacion de={v.situacion} /></>}
-          {ruteo && (
-            <>
-              {' · '}
-              <Link component={RouterLink} to={ruteo} variant="caption">Abrir</Link>
-            </>
-          )}
-        </Typography>
+      {/* Una sola línea (2026-12-15, Edison: «abrumador»): antes iban el nombre entero, en qué va, «Abrir» y, debajo, otra
+          vez los nombres. Cada documento es una pestaña con su nombre corto y el punto de su estado. */}
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.25 }}>
+        <Box sx={{ flex: 1, minWidth: 0, display: 'flex', gap: 0.5, overflowX: 'auto', scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>
+          {pestanas.length === 0 && <Typography variant="body2" color="text.secondary">Documentos</Typography>}
+          {pestanas.map((x) => {
+            const activa = x.id === v?.id
+            const b = nombreBreve(x.texto)
+            return (
+              <ButtonBase key={x.id} aria-pressed={activa} title={`${x.texto}${x.situacion ? ` · ${x.situacion.texto}` : ''}`} onClick={() => alElegir?.(x.id)}
+                sx={{ flexShrink: 0, height: { xs: 36, sm: 30 }, px: 1.25, gap: 0.75, borderRadius: 2, fontFamily: 'inherit', fontSize: 13, fontWeight: activa ? 600 : 500, color: activa ? 'text.primary' : 'text.secondary', bgcolor: activa ? PALETA.superficieMedia : 'transparent' }}>
+                {x.situacion && <PuntoSituacion clave={x.situacion.clave} titulo={x.situacion.texto} />}
+                <Box component="span" sx={{ whiteSpace: 'nowrap' }}>{b.nombre}{b.borrador ? ' (borrador)' : ''}</Box>
+              </ButtonBase>
+            )
+          })}
+        </Box>
+        {ruteo && (
+          <Tooltip title="Abrir en su módulo">
+            <IconButton size="small" component={RouterLink} to={ruteo} aria-label="Abrir en su módulo"><OpenInNewIcon fontSize="small" /></IconButton>
+          </Tooltip>
+        )}
         {alCerrar && (
           <Tooltip title="Cerrar el documento">
             <IconButton size="small" onClick={alCerrar} aria-label="Cerrar el documento"><CloseIcon fontSize="small" /></IconButton>
           </Tooltip>
         )}
       </Box>
-      {/* Con más de un archivo vinculado, cuál se lee: una línea de nombres, sin pastillas. */}
-      {lista.length > 1 && (
-        <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
-          {lista.map((x) => (
-            <Link key={x.id} component="button" type="button" variant="caption" underline={x.id === v?.id ? 'always' : 'hover'}
-              onClick={() => alElegir?.(x.id)}
-              sx={{ color: x.id === v?.id ? 'text.primary' : 'text.secondary', fontWeight: x.id === v?.id ? 600 : 400, textAlign: 'left' }}>
-              {x.texto.replace(/^(Recibido|Documento|Oficio)[:\s]*/i, '').slice(0, 42)}
-            </Link>
-          ))}
-        </Box>
-      )}
       <Box sx={{ flex: 1, minHeight: 0, border: retirado || !ruta ? '1px solid' : 'none', borderColor: 'divider', borderRadius: 1, bgcolor: retirado || !ruta ? PALETA.superficieTenue : undefined, display: 'flex' }}>
         {ruta
           ? <Box sx={{ flex: 1, minWidth: 0, minHeight: 0 }}><VisorPdf ruta={ruta} nombre={nombreArchivo(v!.texto)} alto="100%" /></Box>

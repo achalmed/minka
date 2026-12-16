@@ -34,6 +34,7 @@ import DialogoTarea from './DialogoTarea'
 import DialogoEvento from './DialogoEvento'
 import DialogoPegarAgenda from './DialogoPegarAgenda'
 import { puedeEscribir, type EventoAgenda } from './tipos'
+import { ofrecerPublicar } from './reserva'
 import { moduloActivo } from './apoyo'
 
 const latido = keyframes`
@@ -85,6 +86,7 @@ export default function BotonAgendaDocumento({ documentoId, texto, recarga, alAv
     try {
       await api(`/api/agenda/eventos/${e.id}/confirmar`, { method: 'POST' })
       alAvisar?.('success', `En la agenda: ${e.titulo}, ${cuando(e)}.`)
+      await ofrecerPublicar(e)
       cargar()
     } catch (err) {
       alAvisar?.('error', err instanceof Error ? err.message : 'No se pudo confirmar.')

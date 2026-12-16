@@ -113,6 +113,32 @@ def confirma_de(act: dict) -> bool:
     return bool(act.get("confirma")) and bool(responde_a_de(act)) and cambio_de(act) not in ESTADO_DE_CAMBIO
 
 
+def respuesta_de_invitado(act: dict) -> str:
+    """Lo que el recibido responde al invitarlo, si contesta un documento nuestro: confirma, reprograma, cancela o «»
+    (respuestas.de_documento; además, lo que concede según `confirma`). Puro."""
+    from minka import respuestas as rs
+
+    if not responde_a_de(act):
+        return ""
+    return rs.de_documento(act.get("respuesta_tipo"), cambio_de(act)) or ("confirma" if confirma_de(act) else "")
+
+
+def de_un_invitado(c: "Candidata", act: dict) -> bool:
+    """¿La respuesta es de UNO de varios invitados de la actividad? Entonces queda en ese invitado: no cambia el estado,
+    la fecha ni el lugar de la actividad entera (2026-12-15, Edison: «confirmar por invitado, no en general»). Puro."""
+    nuestro = responde_a_de(act)
+    return bool(nuestro) and len(c.invitados) > 1 and nuestro in c.invitados
+
+
+def todos_confirman(c: "Candidata", act: dict) -> bool:
+    """¿Con esta respuesta ya confirmaron todos los invitados? La confirmación general. Puro."""
+    nuestro = responde_a_de(act)
+    estados = {d: (c.respuestas.get(d) or {}).get("estado") for d in c.invitados}
+    if nuestro in estados:
+        estados[nuestro] = respuesta_de_invitado(act) or estados[nuestro]
+    return bool(estados) and all(v == "confirma" for v in estados.values())
+
+
 # --- de qué órgano es: el Pleno o una comisión, por su nombre ---------------------------------------------------
 
 def clave_organo(texto: str, tipo: str | None = None) -> str:
@@ -233,6 +259,10 @@ class Candidata:
     # A qué está vinculada («doc:12», «entrada:7») y si está reservada (2026-12-11: la respuesta a un documento nuestro).
     vinculos: tuple[str, ...] = ()
     privado: bool = False
+    # Sus invitados (los documentos de la entidad vinculados) y lo que respondió cada uno (2026-12-15, respuestas.py): con
+    # más de uno, la respuesta de uno queda en él y no confirma, cancela ni mueve la actividad entera.
+    invitados: tuple[str, ...] = ()
+    respuestas: dict = field(default_factory=dict)
 
     @property
     def clave(self) -> str:
@@ -415,6 +445,11 @@ def cambios_para(c: Candidata, act: dict, tz) -> dict:
             salida["estado"] = "confirmado"
             documento = _texto(act.get("documento"))
             salida["nota"] = ("Confirmada por la entidad" + (f" con {documento}" if documento else "") + ".")[:500]
+    if de_un_invitado(c, act):
+        # Uno de varios invitados: su respuesta queda en él (respuestas.py). La actividad solo pasa a confirmada cuando
+        # todos confirmaron; nada más se toca.
+        todos = todos_confirman(c, act) and c.estado == "propuesto"
+        return {"estado": "confirmado", "nota": "Confirmada por todos los invitados."} if todos else {}
     if salida and cambio != "nueva":
         motivo = _texto(act.get("motivo")).rstrip(".")
         documento = _texto(act.get("documento"))
@@ -538,6 +573,18 @@ async def candidatas(sesion, act: dict) -> list[Candidata]:
         for c in salida:
             if c.evento_id in del_documento:
                 c.vinculos = (*c.vinculos, nuestro)
+        from minka import respuestas as rs
+
+        origenes = [f"evento:{c.evento_id}" for c in salida if c.evento_id in del_documento and not c.es_ocurrencia]
+        invitados: dict[str, list[str]] = {}
+        for o, d in (await sesion.execute(select(VinculoMinka.origen, VinculoMinka.destino).where(
+                VinculoMinka.origen.in_(origenes), VinculoMinka.destino.like("doc:%")).order_by(VinculoMinka.id))).all():
+            invitados.setdefault(o, []).append(d)
+        resp = await rs.de_eventos(sesion, origenes)
+        for c in salida:
+            o = f"evento:{c.evento_id}"
+            if o in invitados:
+                c.invitados, c.respuestas = tuple(invitados[o]), resp.get(o, {})
     return salida
 
 
@@ -635,6 +682,14 @@ async def _escribir(sesion, c: Candidata, cambios: dict, act: dict, destino: str
     if not c.es_ocurrencia:
         emitido = None
         confirmada = False
+        estado_invitado = respuesta_de_invitado(act)
+        if estado_invitado and responde_a_de(act) in c.invitados:
+            # Lo que respondió ese invitado, en su vínculo, con el recibido como fuente (respuestas.py): lo que puso una
+            # persona no se pisa.
+            from minka import respuestas as rs
+
+            await rs.poner(sesion, e.id, responde_a_de(act), rs.normalizar(estado_invitado, "documento", datetime.now(tz).date().isoformat()),
+                           origen="documento", por=quien, entrada=destino)
         if cambios:
             from minka import agenda_reglas as ar
 

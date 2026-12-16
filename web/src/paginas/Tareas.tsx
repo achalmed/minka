@@ -79,7 +79,7 @@ import { diasDeCerradas, fechaDe, moverFecha, rangoDe, tareasEnDias, tituloDe, t
 import OpcionesVista, { useVistaTareas } from '../componentes/tareas/OpcionesVista'
 import { disponer, etiquetasDe, filtrarVista, tramoDe, yaPaso, type FiltroPlazo } from '../componentes/tareas/vistaTareas'
 import { tocaDias } from '../componentes/tareas/porConfirmarPorDia'
-import { contarClases, contarProcedencias, esPrioritaria, estaCerrada, filtrarClase, filtrarProcedencia, gruposPendientes, NOMBRE_PROCEDENCIA, ordenColumna, ordenMatriz, resumenMias, resumenPlazos, separarTramite, tituloCorto, type FiltroProcedencia, type VistaMias } from '../componentes/tareas/organizar'
+import { contarClases, contarProcedencias, esPrioritaria, estaCerrada, filtrarClase, filtrarProcedencia, gruposPendientes, NOMBRE_PROCEDENCIA, ordenColumna, ordenMatriz, resumenMias, resumenPlazos, separarTramite, type FiltroProcedencia, type VistaMias } from '../componentes/tareas/organizar'
 import type { BorradorTarea } from '../componentes/tareas/DialogoTarea'
 import { CUADRANTES, ESTADOS_TAREA, type EventoAgenda, type Tarea } from '../componentes/tareas/tipos'
 
@@ -664,7 +664,7 @@ export default function Tareas() {
               <Box sx={pila(false)}>
                 {(vista === 'hechas' ? [{ clave: 'cerradas', titulo: 'Cerradas', tareas: visibles }] : agrupadas.filter((g) => !grupo || g.clave === grupo)).map((g, i) => (
                   <GrupoFilas key={g.clave} titulo={g.titulo} n={g.tareas.length} alerta={g.clave === 'vencidas'} clave={vista === 'hechas' || grupo ? undefined : `todas:${g.clave}`} orden={i}>
-                    {g.tareas.map((t, j) => <FilaTarea key={t.id} t={t} orden={j} alAbrir={() => setAbierta(t.id)} soloLectura={soloLectura} />)}
+                    <FilasConTramite tareas={g.tareas} alAbrir={(id) => setAbierta(id)} soloLectura={soloLectura} />
                   </GrupoFilas>
                 ))}
               </Box>
@@ -702,26 +702,45 @@ export default function Tareas() {
 
 const MUESTRA_TRAMITE = 5
 
+/** Las filas de un grupo por plazo (2026-12-15, Edison: «Sin fecha», 108 filas de corrido): primero lo propio y después lo
+ *  del trámite por paso, cada paso con su rótulo y sus primeros cinco, como en «Mis tareas». */
+function FilasConTramite({ tareas, alAbrir, soloLectura }: { tareas: Tarea[]; alAbrir: (id: number) => void; soloLectura: boolean }) {
+  const { propias, tramite } = separarTramite(tareas)
+  return (
+    <>
+      {propias.map((t, j) => <FilaTarea key={t.id} t={t} orden={j} alAbrir={() => alAbrir(t.id)} soloLectura={soloLectura} />)}
+      {tramite.map((g) => <PasoTramite key={g.paso} paso={g.paso} tareas={g.tareas} alAbrir={alAbrir} soloLectura={soloLectura} />)}
+    </>
+  )
+}
+
+function PasoTramite({ paso, tareas, alAbrir, soloLectura }: { paso: string; tareas: Tarea[]; alAbrir: (id: number) => void; soloLectura: boolean }) {
+  const [todas, setTodas] = useState(false)
+  const lista = todas ? tareas : tareas.slice(0, MUESTRA_TRAMITE)
+  return (
+    <Box component="section" aria-label={paso}>
+      <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, px: { xs: 1.5, sm: 2 }, pt: 1.5, pb: 0.5, borderBottom: '1px solid', borderColor: PALETA.borde }}>
+        <Typography sx={{ flex: 1, fontSize: 12, fontWeight: 600, letterSpacing: '.04em', textTransform: 'uppercase', color: 'text.secondary' }}>{paso}</Typography>
+        <Typography sx={{ fontSize: 12, color: 'text.secondary', fontVariantNumeric: 'tabular-nums' }}>{tareas.length}</Typography>
+      </Box>
+      {lista.map((t) => <FilaTarea key={t.id} t={t} alAbrir={() => alAbrir(t.id)} soloLectura={soloLectura} sinAccion />)}
+      {tareas.length > MUESTRA_TRAMITE && (
+        <Box sx={{ px: 1.5, py: 0.25 }}>
+          <Button size="small" onClick={() => setTodas((v) => !v)} sx={{ textTransform: 'none', px: 0.5, color: 'text.secondary', fontWeight: 400 }}>{todas ? 'Ver menos' : `Ver las ${tareas.length}`}</Button>
+        </Box>
+      )}
+    </Box>
+  )
+}
+
 /** Un paso del trámite con sus oficios (2026-10-19): cortos, los primeros cinco y «Ver las N». */
 function GrupoTramite({ paso, tareas, soloLectura, alAbrir }: { paso: string; tareas: Tarea[]; soloLectura: boolean; alAbrir: (id: number) => void }) {
   const [todas, setTodas] = useState(false)
   const lista = todas ? tareas : tareas.slice(0, MUESTRA_TRAMITE)
   return (
     <GrupoFilas titulo={paso} n={tareas.length}>
-      {lista.map((t) => {
-        const c = tituloCorto(t.titulo)
-        return (
-          <FilaTarea
-            key={t.id}
-            t={t}
-            alAbrir={() => alAbrir(t.id)}
-            soloLectura={soloLectura}
-            conResponsable={false}
-            compacta
-            titulo={<><Box component="span" sx={{ fontWeight: 600 }}>{c.documento}</Box>{c.asunto ? <Box component="span" sx={{ color: 'text.secondary' }}> · {c.asunto}</Box> : null}</>}
-          />
-        )
-      })}
+      {/* El paso lo dice el grupo: cada fila, el número en azul, a quién va y el asunto entero (2026-12-15). */}
+      {lista.map((t) => <FilaTarea key={t.id} t={t} alAbrir={() => alAbrir(t.id)} soloLectura={soloLectura} conResponsable={false} compacta sinAccion />)}
       {tareas.length > MUESTRA_TRAMITE && (
         <Box sx={{ px: 1.5, py: 0.25 }}>
           <Button size="small" onClick={() => setTodas((v) => !v)} sx={{ textTransform: 'none', px: 0.5, color: 'text.secondary', fontWeight: 400 }}>{todas ? 'Ver menos' : `Ver las ${tareas.length}`}</Button>

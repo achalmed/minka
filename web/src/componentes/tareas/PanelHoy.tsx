@@ -25,6 +25,8 @@ import { horaDe, tituloDia, desdeIso, isoDia, textoPlazo } from './calendario'
 import FilaTarea, { CirculoHecha, useHecha } from './FilaTarea'
 import MarcaCruce, { LineaAtencion } from './MarcaCruce'
 import { tituloAgenda } from './rotuloAgenda'
+import { LineaAhora, TarjetaActividad, useMinutoActual } from './Calendario'
+import { dondeVaAhora } from './lineaAhora'
 import { COLOR_TIPO, puedeEscribir, type Choque, type EventoAgenda, type Tarea } from './tipos'
 
 export interface Hoy {
@@ -35,6 +37,10 @@ export interface Hoy {
   /** Solicitudes que esperan confirmación (no salen en la agenda del día: 2026-10-18). */
   por_confirmar?: number
 }
+
+/** Lo de todo el día primero y después por la hora de inicio (el servidor lo entrega con los cruces por delante). */
+const enOrden = (eventos: readonly EventoAgenda[]): EventoAgenda[] =>
+  [...eventos].sort((a, b) => Number(b.todo_el_dia) - Number(a.todo_el_dia) || a.inicio.localeCompare(b.inicio))
 
 // 2026-10-06: sin `ruta`, el encabezado no es enlace (en la vista «Hoy» de Tareas
 // «Mis tareas de hoy» llevaba a la misma página en la que ya se está).
@@ -65,6 +71,7 @@ export default function PanelHoy({ compacto, alAbrirTarea, alAbrirEvento, alLeer
   alLeer?: (h: Hoy) => void
 }) {
   const navegar = useNavigate()
+  const ahora = useMinutoActual()
   const [hoy, setHoy] = useState<Hoy | null>(null)
   const [error, setError] = useState('')
   const avisarLectura = useRef(alLeer)
@@ -97,25 +104,27 @@ export default function PanelHoy({ compacto, alAbrirTarea, alAbrirEvento, alLeer
         {(hoy?.por_confirmar ?? 0) > 0 && (
           <LineaAtencion texto={`${hoy?.por_confirmar} por confirmar`} alPulsar={() => navegar('/agenda?vista=por_confirmar')} sx={{ py: 0.4 }} />
         )}
-        {hoy?.eventos.slice(0, max).map((e) => (
-          <ButtonBase key={e.clave ?? e.id} onClick={() => abrirE(e)} sx={{ display: 'flex', alignItems: 'flex-start', width: '100%', justifyContent: 'flex-start', textAlign: 'left', gap: 1.5, px: 2, py: 1.1, borderRadius: 1.5, '&:hover': { bgcolor: 'action.hover' } }}>
-            {/* 2026-10-19: el título entero (nada cortado con «…»), la hora de inicio y fin en una
-                sola columna y el lugar en su línea: lo que el diputado necesita leer de un vistazo. */}
-            <Box sx={{ width: 44, flexShrink: 0, pt: 0.1 }}>
-              <Typography sx={{ fontSize: 14, fontWeight: 700, lineHeight: 1.2, color: COLOR_TIPO[e.tipo] ?? 'text.primary' }}>{e.todo_el_dia ? 'Día' : horaDe(e.inicio)}</Typography>
-              {e.fin && !e.todo_el_dia && <Typography sx={{ fontSize: 11, lineHeight: 1.2, color: 'text.disabled' }}>{horaDe(e.fin)}</Typography>}
-              {e.choque && <MarcaCruce />}
-            </Box>
-            <Box sx={{ minWidth: 0, flex: 1 }}>
-              <Typography sx={{ fontSize: 14, lineHeight: 1.35, overflowWrap: 'anywhere', textDecoration: e.estado === 'cancelado' || e.estado === 'suspendido' ? 'line-through' : 'none' }}>
-                {tituloAgenda(e.titulo)}
-              </Typography>
-              {e.lugar && (
-                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.2, lineHeight: 1.3, overflowWrap: 'anywhere' }}>{e.lugar}</Typography>
-              )}
-            </Box>
-          </ButtonBase>
-        ))}
+        {/* Tarjetas, como la agenda del celular, con la línea de la hora que avanza y la barra de lo que está en curso
+            (2026-12-15, Edison: «esta sección falta»). En orden: lo de todo el día primero y después por la hora. */}
+        {hoy && hoy.eventos.length > 0 && (
+          <Box sx={{ display: 'grid', gap: 1, px: 1.5, pt: 0.75, pb: 0.75 }}>
+            {(() => {
+              const lista = enOrden(hoy.eventos).slice(0, max)
+              const linea = hoy.fecha === isoDia(ahora) ? dondeVaAhora(lista, ahora) : -1
+              return (
+                <>
+                  {lista.map((e, n) => (
+                    <Box key={e.clave ?? e.id} sx={{ display: 'grid', gap: 1 }}>
+                      {n === linea && <LineaAhora ahora={ahora} />}
+                      <TarjetaActividad e={e} ahora={linea >= 0 ? ahora : undefined} alAbrir={() => abrirE(e)} />
+                    </Box>
+                  ))}
+                  {linea === lista.length && <LineaAhora ahora={ahora} />}
+                </>
+              )
+            })()}
+          </Box>
+        )}
       </Box>
       <Box sx={{ ...FICHA, overflow: 'hidden', alignSelf: 'start', pb: 0.75 }}>
         <Encabezado icono={<ChecklistOutlinedIcon fontSize="small" />} texto={vencidas ? `Mis tareas de hoy · ${vencidas} ${vencidas === 1 ? 'vencida' : 'vencidas'}` : 'Mis tareas de hoy'} n={hoy?.tareas.length ?? 0} />

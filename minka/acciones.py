@@ -25,7 +25,7 @@ from datetime import datetime, time, timedelta
 from types import SimpleNamespace
 
 from fastapi import HTTPException
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, true, update
 from tiqsi.modulo import opcional
 
 from minka import agenda_detectada
@@ -364,9 +364,13 @@ def con_zona(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=svc.zona())
 
 
-def visibles_para(usuario_id: int | None):
+def visibles_para(usuario_id: int | None, todas: bool = False):
     """Condición de visibilidad de un evento (2026-12-09): lo publicado, y además lo reservado de
-    quien lo creó o lo tiene a cargo. Sin usuario, solo lo publicado."""
+    quien lo creó o lo tiene a cargo. Sin usuario, solo lo publicado. Con `todas` (interruptor manual
+    de la entidad, 2026-12-14): todo el equipo ve también lo reservado, SIN publicarlo ni anunciarlo;
+    `privado` no se toca, así que a Telegram no sale nada. Es visibilidad de lectura, nada más."""
+    if todas:
+        return true()
     publicado = EventoAgenda.privado.is_(False)
     if usuario_id is None:
         return publicado
@@ -625,7 +629,8 @@ async def poner_en_calendario(sesion, ids: list[int], puesta: bool) -> list[int]
     return list((await sesion.execute(select(EventoAgenda.id).where(cond).order_by(EventoAgenda.id))).scalars().all())
 
 
-async def por_confirmar(sesion, descartadas: bool = False, choques=None, visible_para: int | None = None) -> list[dict]:
+async def por_confirmar(sesion, descartadas: bool = False, choques=None, visible_para: int | None = None,
+                        todas_visibles: bool = False) -> list[dict]:
     """La lista «Por confirmar»: las fichas de lo solicitado que aún no está en el calendario (o, con `descartadas`,
     lo descartado en los últimos 60 días), por fecha, cada una con `pasado` y `choques` (lo que ya ocupa esa hora en la
     agenda confirmada, si se pasa `choques`: una función asíncrona (evento, ficha) → lista)."""
@@ -634,7 +639,7 @@ async def por_confirmar(sesion, descartadas: bool = False, choques=None, visible
         cond = and_(EventoAgenda.estado == "descartado", EventoAgenda.actualizado_en >= ahora - timedelta(days=60))
     else:
         cond = and_(EventoAgenda.estado == ar.POR_CONFIRMAR, EventoAgenda.inicio >= ahora - timedelta(days=DIAS_ATRAS_POR_CONFIRMAR))
-    cond = and_(cond, visibles_para(visible_para))
+    cond = and_(cond, visibles_para(visible_para, todas_visibles))
     filas = list((await sesion.execute(select(EventoAgenda).where(cond).order_by(EventoAgenda.inicio).limit(300))).scalars().all())
     datos = await svc.serializar_eventos(sesion, filas)
     remitentes = await _remitentes_de(datos.values())
@@ -667,3 +672,160 @@ async def _remitentes_de(fichas) -> dict[str, str]:
     except Exception:  # noqa: BLE001  (sola, sin anfitrión, o la Mesa de Partes falló)
         return {}
     return {f"entrada:{i}": str(f.get("remitente_membrete") or f.get("remitente") or "").strip() for i, f in (de or {}).items()}
+
+
+# --- Reemplazar una reunión por otra (2026-12-15; minka/reemplazo.py) ------------------------------------------------
+
+DESTINOS_QUE_PASAN = ("doc:", "entrada:")   # lo que se trabaja para la actividad pasa a la nueva; lo demás se queda
+
+
+async def _vinculo_evento(sesion, origen: str, destino: str):
+    from minka.modelos import VinculoMinka
+
+    return (await sesion.execute(select(VinculoMinka).where(
+        VinculoMinka.origen == origen, VinculoMinka.destino == destino))).scalars().first()
+
+
+async def reemplazo_de(sesion, e: EventoAgenda) -> dict:
+    """Lo que el evento reemplaza y lo que lo reemplazó: {reemplaza, reemplazado_por}, cada uno {id, titulo, inicio,
+    estado, motivo} o None. Lo guarda el vínculo entre los dos eventos (`datos.reemplazo`: «a» o «por»)."""
+    from minka.modelos import VinculoMinka
+
+    salida_ = {"reemplaza": None, "reemplazado_por": None}
+    filas = (await sesion.execute(select(VinculoMinka).where(
+        VinculoMinka.origen == f"evento:{e.id}", VinculoMinka.destino.like("evento:%")))).scalars().all()
+    for v in filas:
+        sentido = (v.datos or {}).get("reemplazo")
+        if sentido not in ("a", "por") or not v.destino[7:].isdigit():
+            continue
+        otro = await sesion.get(EventoAgenda, int(v.destino[7:]))
+        if otro is None:
+            continue
+        salida_["reemplaza" if sentido == "a" else "reemplazado_por"] = {
+            "id": otro.id, "titulo": otro.titulo, "inicio": otro.inicio.isoformat(), "todo_el_dia": bool(otro.todo_el_dia),
+            "estado": otro.estado, "motivo": (v.datos or {}).get("motivo", ""),
+            "fecha": (v.datos or {}).get("fecha", ""), "por": (v.datos or {}).get("por"),
+        }
+    return salida_
+
+
+async def reemplazar_evento(sesion, viejo: EventoAgenda, datos, motivo: str, avisar: bool, u) -> dict:
+    """El diputado cambió la reunión por otra (2026-12-15): un evento NUEVO con lo de `datos` (`EventoEntrada`: tema,
+    convocados, hora, lugar) y el viejo, cancelado. Los dos quedan citados con el motivo («Reemplaza a…» /
+    «Reemplazado por…»). Los documentos y recibidos del viejo pasan al nuevo, donde se ponen al día uno por uno
+    (`documentos_del_evento`). Nace reservado si el viejo lo estaba. Con `avisar` falso, o reservado, nada sale al chat
+    ni a Telegram: ni la cancelación ni el anuncio. Hace commit y devuelve la ficha del nuevo."""
+    motivo = (motivo or "").strip()
+    if not motivo:
+        raise Rechazo("Escriba el motivo del cambio: queda en el historial de los dos eventos.")
+    if viejo.recurrencia:
+        raise Rechazo("Es una serie: reemplace la fecha en su ficha, no la serie entera.")
+    if viejo.estado in ("cancelado", "realizado", "descartado"):
+        raise Rechazo("Este evento ya no está vivo: no hay reunión que reemplazar.")
+    if getattr(datos, "version", None) is not None and datos.version != viejo.version:
+        raise Modificado("evento_modificado", "Otra persona cambió este evento: se recargó la versión vigente.")
+    if (await reemplazo_de(sesion, viejo))["reemplazado_por"]:
+        raise Rechazo("Este evento ya fue reemplazado.")
+    validar_evento(datos)
+    if datos.recurrencia:
+        raise Rechazo("La reunión que reemplaza es una sola fecha.")
+    reservado = bool(viejo.privado)
+    nuevo = EventoAgenda(creado_por=u.id, actualizado_por=u.id, excepciones=[], privado=reservado)
+    aplicar_evento(nuevo, datos)
+    if not ar.en_calendario(nuevo.estado):
+        nuevo.estado = "confirmado" if ar.en_calendario(viejo.estado) else viejo.estado
+    sesion.add(nuevo)
+    await sesion.flush()
+    await poner_participantes(sesion, nuevo, datos.participantes, u)
+    o_viejo, o_nuevo = f"evento:{viejo.id}", f"evento:{nuevo.id}"
+    del_viejo = (await svc.vinculos_de(sesion, [o_viejo])).get(o_viejo, [])
+    pasan = [d for d in del_viejo if d.startswith(DESTINOS_QUE_PASAN)]
+    await svc.poner_vinculos(sesion, o_nuevo, [*datos.vinculos, *pasan], u.id)
+    await svc.poner_vinculos(sesion, o_viejo, [d for d in del_viejo if d not in pasan], u.id)
+    await sesion.flush()
+    hoy = datetime.now(svc.zona()).isoformat(timespec="minutes")
+    from minka.modelos import VinculoMinka
+
+    for origen, destino, sentido in ((o_nuevo, o_viejo, "a"), (o_viejo, o_nuevo, "por")):
+        v = await _vinculo_evento(sesion, origen, destino)
+        if v is None:
+            v = VinculoMinka(origen=origen, destino=destino, creado_por=u.id)
+            sesion.add(v)
+        v.datos = {"reemplazo": sentido, "motivo": motivo[:500], "fecha": hoy, "por": u.id,
+                   "documentos": pasan if sentido == "por" else []}
+    antes = viejo.estado
+    viejo.estado = "cancelado"
+    viejo.version += 1
+    viejo.actualizado_por = u.id
+    salida.bitacora(sesion, u.id, "agenda", f"Actividad {viejo.id} reemplazada por la {nuevo.id}: {motivo[:200]}")
+    callado = reservado or not avisar
+    if not callado:
+        svc.emitir_cambio_evento(sesion, viejo, antes, None, u)
+        await svc.anunciar_evento(sesion, nuevo, u)
+    await sesion.commit()
+    await sesion.refresh(nuevo)
+    return await ficha_evento(sesion, nuevo)
+
+
+async def documentos_del_evento(sesion, e: EventoAgenda) -> dict:
+    """Cada documento vinculado al evento, en qué va y si su texto anuncia otra fecha, otra hora u otro tema que el del
+    evento (minka/reemplazo.py): {documentos: [...], alertas: n, reemplazo: {...}}. Lo que se ofrece por cada uno
+    (`accion`) y el texto nuevo sugerido (`reemplazos`), para que la ficha lo ponga al día sin salir de ella."""
+    from datetime import date as _date
+
+    from minka import reemplazo as rz
+
+    tz = svc.zona()
+    origen = f"evento:{e.id}"
+    destinos = [d for d in (await svc.vinculos_de(sesion, [origen])).get(origen, []) if d.startswith("doc:") and d[4:].isdigit()]
+    docs = opcional("documentos.v1")
+    fichas = await docs.fichas([int(d[4:]) for d in destinos]) if destinos and docs is not None else {}
+    situaciones = await svc.situaciones_de(set(destinos))
+    inicio = e.inicio.astimezone(tz)
+    hora = None if e.todo_el_dia else inicio.time().replace(second=0, microsecond=0)
+    hora_fin = e.fin.astimezone(tz).time().replace(second=0, microsecond=0) if e.fin and not e.todo_el_dia else None
+    if hora_fin == hora:
+        hora_fin = None
+    tema = rz.tema_de(e.titulo)
+    nombre = rz.nombre_de_actividad(e.titulo)
+    salida_docs = []
+    for d in destinos:
+        f = fichas.get(int(d[4:]))
+        if f is None:
+            continue
+        try:
+            referencia = _date.fromisoformat((f.get("fecha_campo") or "")[:10])
+        except ValueError:
+            referencia = inicio.date()
+        # Lo anunciado puede ser anterior a la fecha del documento cuando se fechó después: se mira desde la más temprana.
+        detectados = agenda_detectada.detectar(f.get("texto") or "", min(referencia, inicio.date()))
+        r = rz.revisar(detectados, inicio.date(), hora, tema)
+        sit = situaciones.get(d) or {}
+        numerado = f.get("numero") is not None
+        accion = rz.accion_sugerida(numerado, sit.get("clave"), r)
+        salida_docs.append({
+            "id": d, "doc_id": f["id"], "mostrado": f.get("mostrado") or "", "asunto": f.get("asunto") or "",
+            "estado": f.get("estado") or "", "numerado": numerado, "situacion": sit or None,
+            "entregado": sit.get("clave") in rz.ENTREGADOS, "revision": r, "alerta": rz.alerta(r),
+            "accion": accion, "accion_texto": rz.ACCIONES[accion],
+            "reemplazos": rz.reemplazos_sugeridos(detectados, inicio.date(), hora, hora_fin, nombre) if rz.alerta(r) else [],
+        })
+    salida_docs.sort(key=lambda x: (not x["alerta"], x["doc_id"]))
+    return {"documentos": salida_docs, "alertas": sum(1 for x in salida_docs if x["alerta"]),
+            "reemplazo": await reemplazo_de(sesion, e),
+            "evento": {"id": e.id, "titulo": e.titulo, "fecha": inicio.date().isoformat(), "hora": hora.strftime("%H:%M") if hora else "",
+                       "nombre": nombre or "", "privado": bool(e.privado)}}
+
+
+async def desvincular_documento(sesion, e: EventoAgenda, destino: str, u) -> dict:
+    """Quita UN vínculo del evento (el documento que era de la reunión reemplazada y no de esta). Sin avisos. Commit."""
+    origen = f"evento:{e.id}"
+    actuales = (await svc.vinculos_de(sesion, [origen])).get(origen, [])
+    if destino not in actuales:
+        raise NoExiste("Ese documento no está vinculado a este evento.")
+    await svc.poner_vinculos(sesion, origen, [d for d in actuales if d != destino], u.id)
+    e.actualizado_por = u.id
+    salida.bitacora(sesion, u.id, "agenda", f"{destino} desvinculado de la actividad {e.id}")
+    await sesion.commit()
+    await sesion.refresh(e)
+    return await ficha_evento(sesion, e)

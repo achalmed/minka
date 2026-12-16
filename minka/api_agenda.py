@@ -148,18 +148,19 @@ def _ocurrencias(e, desde: datetime, hasta: datetime) -> list[tuple[datetime, da
 
 
 async def _eventos_en(sesion: AsyncSession, desde: datetime, hasta: datetime, extra=None, con_solicitudes: bool = False,
-                      visible_para: int | None = None) -> list[EventoAgenda]:
+                      visible_para: int | None = None, todas_visibles: bool = False) -> list[EventoAgenda]:
     """Eventos que PUEDEN tener ocurrencias en la ventana: los únicos que la tocan y las series
     que empezaron antes de su fin. Sin las solicitudes (por confirmar o descartadas: 2026-10-18),
     salvo `con_solicitudes`: el calendario, el día, los choques y la programación solo ven lo
     confirmado. `visible_para` (2026-12-09): la cuenta que mira, para que vea además lo reservado
-    suyo; sin ella, solo lo publicado."""
+    suyo; sin ella, solo lo publicado. `todas_visibles` (2026-12-14): el interruptor de la entidad
+    encendido, todos ven lo reservado sin que se publique."""
     condicion = or_(
         and_(EventoAgenda.recurrencia.is_(None), EventoAgenda.inicio < hasta,
              or_(EventoAgenda.fin > desde - timedelta(days=1), and_(EventoAgenda.fin.is_(None), EventoAgenda.inicio > desde - timedelta(days=1)))),
         and_(EventoAgenda.recurrencia.is_not(None), EventoAgenda.inicio < hasta),
     )
-    consulta = select(EventoAgenda).where(condicion).where(acciones.visibles_para(visible_para))
+    consulta = select(EventoAgenda).where(condicion).where(acciones.visibles_para(visible_para, todas_visibles))
     if not con_solicitudes:
         consulta = consulta.where(EventoAgenda.estado.notin_(ar.SOLICITUD))
     if extra is not None:
@@ -183,6 +184,27 @@ async def _guardar_ajuste_sr(sesion: AsyncSession, valor: dict) -> None:
         sesion.add(AjusteMinka(clave=CLAVE_ORDINARIAS_SR, valor=valor))
     else:
         fila.valor = valor
+
+
+# --- ver las reservadas sin publicarlas: el interruptor de la entidad (2026-12-14) -------------------------------------
+
+CLAVE_RESERVADAS_VISIBLES = "agenda_reservadas_visibles"
+
+
+async def _reservadas_visibles(sesion: AsyncSession) -> bool:
+    """El interruptor manual de la entidad: encendido, todo el equipo ve en el calendario las actividades
+    reservadas, SIN publicarlas ni anunciarlas (nada sale a Telegram, nada se confirma). Apagado por
+    omisión: cada quien ve lo publicado y lo reservado suyo. Es visibilidad de lectura; `privado` no cambia."""
+    fila = await sesion.get(AjusteMinka, CLAVE_RESERVADAS_VISIBLES)
+    return bool(fila.valor.get("activo")) if fila and isinstance(fila.valor, dict) else False
+
+
+async def _guardar_reservadas_visibles(sesion: AsyncSession, activo: bool) -> None:
+    fila = await sesion.get(AjusteMinka, CLAVE_RESERVADAS_VISIBLES)
+    if fila is None:
+        sesion.add(AjusteMinka(clave=CLAVE_RESERVADAS_VISIBLES, valor={"activo": bool(activo)}))
+    else:
+        fila.valor = {"activo": bool(activo)}
 
 
 async def _dias_sr(sesion: AsyncSession, desde: datetime, hasta: datetime) -> dict[str, str]:
@@ -298,6 +320,7 @@ async def opciones(usuario: Usuario = Depends(usuario_actual), sesion: AsyncSess
         "zona_horaria": config.zona_horaria,
         "yo": usuario.id,
         "puede_escribir": usuario.rol != "invitado",
+        "reservadas_visibles": await _reservadas_visibles(sesion),
     }
 
 
@@ -324,7 +347,8 @@ async def listar(
     if entidad:
         ids = await svc.origenes_con(sesion, entidad.strip(), "evento")
         extra.append(EventoAgenda.id.in_(ids or [0]))
-    eventos = await _eventos_en(sesion, ini, fin, and_(*extra) if extra else None, con_solicitudes, usuario.id)
+    rv = await _reservadas_visibles(sesion)
+    eventos = await _eventos_en(sesion, ini, fin, and_(*extra) if extra else None, con_solicitudes, usuario.id, rv)
     omitidas: list[dict] = []
     ocs, cruces = await _expandir(sesion, eventos, ini, fin, omitidas)
     omitidas.sort(key=lambda o: o["inicio"])
@@ -333,7 +357,7 @@ async def listar(
     propuestas: list[dict] = []
     if not con_solicitudes:
         puestas = await _eventos_en(sesion, ini, fin, and_(EventoAgenda.estado == ar.POR_CONFIRMAR,
-                                                           EventoAgenda.puesta_en_calendario.is_(True), *extra), True, usuario.id)
+                                                           EventoAgenda.puesta_en_calendario.is_(True), *extra), True, usuario.id, rv)
         propuestas, _ = await _expandir(sesion, puestas, ini, fin) if puestas else ([], [])
         con_choque = ar.claves_en_choque(propuestas, ocs)
         for p in propuestas:
@@ -359,6 +383,28 @@ async def ordinarias_en_sr(datos: OrdinariasEntrada, usuario: Usuario = Depends(
     await _guardar_ajuste_sr(sesion, {**ajuste, "omitir": datos.omitir})
     await sesion.commit()
     return {"omitir": datos.omitir}
+
+
+class ReservadasVisiblesEntrada(BaseModel):
+    activo: bool
+
+
+@router.get("/reservadas-visibles")
+async def reservadas_visibles(_: Usuario = Depends(usuario_actual),
+                              sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """Si el interruptor de la entidad que muestra lo reservado a todo el equipo está encendido."""
+    return {"activo": await _reservadas_visibles(sesion)}
+
+
+@router.put("/reservadas-visibles")
+async def poner_reservadas_visibles(datos: ReservadasVisiblesEntrada, usuario: Usuario = Depends(usuario_actual),
+                                    sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """Prende o apaga, para todo el despacho, que las actividades reservadas se vean en el calendario. NO
+    las publica ni las confirma: `privado` no cambia, así que nada sale a Telegram. Solo visibilidad."""
+    _puede_escribir(usuario)
+    await _guardar_reservadas_visibles(sesion, datos.activo)
+    await sesion.commit()
+    return {"activo": datos.activo}
 
 
 @router.post("/eventos/{eid}/en-sr")
@@ -407,7 +453,8 @@ async def por_confirmar(
     """La lista «Por confirmar» (2026-10-18): lo solicitado (gremios, instituciones, documentos
     recibidos, lo detectado en un oficio) que aún no está en el calendario, por fecha, con lo que
     ya ocupa esa hora en la agenda confirmada. Desde ella se mueve, se confirma o se descarta."""
-    fichas = await acciones.por_confirmar(sesion, descartadas, lambda e, d: _choques_de_solicitud(sesion, e, d, usuario), usuario.id)
+    fichas = await acciones.por_confirmar(sesion, descartadas, lambda e, d: _choques_de_solicitud(sesion, e, d, usuario),
+                                          usuario.id, await _reservadas_visibles(sesion))
     return {"eventos": fichas, "total": len(fichas)}
 
 
@@ -790,6 +837,45 @@ async def confirmar(eid: int, usuario: Usuario = Depends(usuario_actual), sesion
         return await acciones.confirmar_evento(sesion, await acciones.evento(sesion, eid), usuario)
 
 
+class RespuestaEntrada(BaseModel):
+    destino: str = Field(..., max_length=40)          # «doc:12»: el oficio del invitado
+    estado: str | None = Field(None, max_length=20)   # confirma | reprograma | cancela; None = sin respuesta
+    medio: str | None = Field(None, max_length=20)
+    fecha: str | None = Field(None, max_length=10)
+    nota: str | None = Field(None, max_length=300)
+
+
+@router.put("/eventos/{eid}/respuesta")
+async def responder(eid: int, datos: RespuestaEntrada, usuario: Usuario = Depends(usuario_actual),
+                    sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """La respuesta de UN invitado, a mano (2026-12-15, Edison: «confirmar por invitado, no en general»): confirmó, pide
+    reprogramar o no asistirá, y por qué medio. Solo eso: la actividad no cambia de estado ni de fecha ni avisa a nadie."""
+    from minka import respuestas as rs
+
+    with acciones.como_http():
+        acciones.puede_escribir(usuario)
+        e = await acciones.evento(sesion, eid)
+    destino = datos.destino.strip()
+    if not rs.es_invitado(destino):
+        raise HTTPException(422, "Solo un documento de la entidad es un invitado (doc:N).")
+    try:
+        r = rs.normalizar(datos.estado, datos.medio, datos.fecha, datos.nota)
+        cambio = await rs.poner(sesion, e.id, destino, r, origen="manual", por=usuario.id)
+    except LookupError as x:
+        raise HTTPException(404, str(x)) from None
+    except ValueError as x:
+        raise HTTPException(422, str(x)) from None
+    if cambio:
+        from minka import eventos as salida
+
+        salida.bitacora(sesion, usuario.id, "agenda", f"Respuesta de {destino} a la actividad {e.id}: "
+                        + (f"{rs.ESTADOS[r['estado']].lower()} ({rs.MEDIOS[r['medio']]})" if r else "sin respuesta"))
+        e.actualizado_por = usuario.id
+        await sesion.commit()
+    await sesion.refresh(e)
+    return (await svc.serializar_eventos(sesion, [e]))[e.id]
+
+
 class PrivadoEntrada(BaseModel):
     privado: bool
 
@@ -843,6 +929,48 @@ async def descartar(eid: int, usuario: Usuario = Depends(usuario_actual), sesion
     with acciones.como_http():
         acciones.puede_escribir(usuario)
         return await acciones.descartar_evento(sesion, await acciones.evento(sesion, eid), usuario)
+
+
+class ReemplazoEntrada(BaseModel):
+    evento: EventoEntrada                      # la reunión nueva: tema, convocados, hora, lugar
+    motivo: str = Field(min_length=1, max_length=500)
+    avisar: bool = True                        # falso: nada sale al chat ni a Telegram (reservado, tampoco)
+    version: int | None = None                 # la del evento que se reemplaza
+
+
+@router.post("/eventos/{eid}/reemplazar")
+async def reemplazar(eid: int, datos: ReemplazoEntrada, usuario: Usuario = Depends(usuario_actual),
+                     sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """«Reemplazar por otra reunión» (2026-12-15, minka/reemplazo.py): el evento nuevo y el viejo cancelado, citados con
+    el motivo; los documentos pasan al nuevo. Devuelve la ficha del nuevo."""
+    with acciones.como_http():
+        acciones.puede_escribir(usuario)
+        _validar(datos.evento)
+        datos.evento.version = datos.version
+        return await acciones.reemplazar_evento(sesion, await acciones.evento(sesion, eid), datos.evento, datos.motivo,
+                                                datos.avisar, usuario)
+
+
+@router.get("/eventos/{eid}/documentos")
+async def documentos_del_evento(eid: int, usuario: Usuario = Depends(usuario_actual),
+                                sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """Los documentos vinculados, en qué va cada uno y cuáles anuncian otra fecha, hora o tema que el evento (la alerta
+    de la ficha), con lo que corresponde hacer con cada uno y el texto nuevo sugerido."""
+    with acciones.como_http():
+        return await acciones.documentos_del_evento(sesion, await acciones.evento(sesion, eid))
+
+
+class DesvincularEntrada(BaseModel):
+    destino: str = Field(..., max_length=40)
+
+
+@router.post("/eventos/{eid}/desvincular")
+async def desvincular(eid: int, datos: DesvincularEntrada, usuario: Usuario = Depends(usuario_actual),
+                      sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """Quita UN vínculo del evento sin tocar lo demás ni avisar a nadie."""
+    with acciones.como_http():
+        acciones.puede_escribir(usuario)
+        return await acciones.desvincular_documento(sesion, await acciones.evento(sesion, eid), datos.destino.strip(), usuario)
 
 
 class ParecidoEntrada(BaseModel):

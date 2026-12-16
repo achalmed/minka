@@ -24,11 +24,12 @@ import { useEffect, useState } from 'react'
 import Box from '@mui/material/Box'
 import Chip from '@mui/material/Chip'
 import IconButton from '@mui/material/IconButton'
-import Typography from '@mui/material/Typography'
 import PlaceOutlinedIcon from '@mui/icons-material/PlaceOutlined'
 import ScheduleOutlinedIcon from '@mui/icons-material/ScheduleOutlined'
 import PeopleOutlineIcon from '@mui/icons-material/PeopleOutline'
 import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined'
+import HowToRegOutlinedIcon from '@mui/icons-material/HowToRegOutlined'
+import NotesOutlinedIcon from '@mui/icons-material/NotesOutlined'
 import RepeatIcon from '@mui/icons-material/Repeat'
 import VideocamOutlinedIcon from '@mui/icons-material/VideocamOutlined'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
@@ -38,12 +39,16 @@ import { PALETA, avisar } from '@qillqa/tiqsi'
 import { MarcaCopiaTelegram } from '@qillqa/tiqsi/estilo'
 import { COLOR_TIPO, FONDO_TIPO, NOMBRE_TIPO, type EventoAgenda } from './tipos'
 import { desdeIso, horaDe, mostrarRelacionados, textoRecurrencia, tituloDia } from './calendario'
-import TarjetaRapida, { Fila, SX_DESCRIPCION, Vinculados } from './TarjetaRapida'
-import VisorVinculos from './VisorVinculos'
+import TarjetaRapida, { Fila, OrigenDetectado, TextoRecogido, Vinculados } from './TarjetaRapida'
+import VisorVinculos, { conPdf } from './VisorVinculos'
+import { detalleBreve } from './textoBreve'
+import { textoAsistencia } from './respuestaInvitado'
 import { tituloAgenda } from './rotuloAgenda'
 import { copiarFicha, descargarFicha } from './fichaImagen'
 import AccionesSolicitud, { EtiquetaPorConfirmar, LineaChoque, ponerEnCalendario } from './AccionesSolicitud'
 import { BotonEstado } from './AccionesActividad'
+import InterruptorReserva from './InterruptorReserva'
+import { temasDelAviso } from './reserva'
 import { mensajeError } from './datos'
 
 /** La clave con que se identifica una fila de la vista (una ocurrencia de una serie es una fila propia). */
@@ -103,6 +108,7 @@ export default function TarjetaEvento({ eventos, clave, alCerrar, alIr, alFormul
   const color = e ? COLOR_TIPO[e.tipo] ?? PALETA.textoTenue : PALETA.textoTenue
   const fondo = e ? FONDO_TIPO[e.tipo] ?? PALETA.superficieMedia : PALETA.superficieMedia
   const sinDecidir = e?.estado === 'propuesto'
+  const detalle = e?.descripcion ? detalleBreve(e.descripcion, conPdf(e.vinculos).length > 0) : null
   return (
     <TarjetaRapida
       abierta={e !== null}
@@ -113,8 +119,9 @@ export default function TarjetaEvento({ eventos, clave, alCerrar, alIr, alFormul
       marcas={e && (
         <>
           {sinDecidir && <EtiquetaPorConfirmar />}
-          {/* Reservada (2026-12-09): contorno en tinta, como «por confirmar»; dice que todavía no salió nada. */}
-          {e.privado && <Chip size="small" variant="outlined" label="Reservada" sx={{ height: 18, fontSize: 11, fontWeight: 600, color: 'text.secondary', borderColor: 'divider' }} />}
+          {/* Reservada (2026-12-09): contorno en tinta, como «por confirmar»; dice que todavía no salió nada. Con el
+              interruptor a la vista, la etiqueta sobra (2026-12-15). */}
+          {e.privado && soloLectura && <Chip size="small" variant="outlined" label="Reservada" sx={{ height: 18, fontSize: 11, fontWeight: 600, color: 'text.secondary', borderColor: 'divider' }} />}
           {!sinDecidir && ESTADO[e.estado] && <Chip size="small" label={ESTADO[e.estado]} sx={{ height: 18, fontSize: 11, fontWeight: 600, color: 'text.secondary', bgcolor: PALETA.superficie }} />}
           {e.recurrencia && <Chip size="small" icon={<RepeatIcon sx={{ fontSize: '13px !important' }} />} label={e.repeticion || textoRecurrencia(e.recurrencia)} sx={{ height: 18, fontSize: 11, bgcolor: PALETA.superficie, color: 'text.secondary' }} />}
         </>
@@ -136,6 +143,7 @@ export default function TarjetaEvento({ eventos, clave, alCerrar, alIr, alFormul
       acciones={e && (
         <>
           {sinDecidir && <LineaChoque e={e} />}
+          {!soloLectura && <InterruptorReserva e={e} alFallar={(t) => avisar(t)} />}
           {/* Una fecha de una serie no se mueve ni se descarta desde aquí: su «Estado» dice solo esa o las siguientes. */}
           {!soloLectura && (e.recurrencia && !sinDecidir
             ? <Box sx={{ display: 'flex', mt: 0.5 }}><BotonEstado e={e} alFallar={(t) => avisar(t)} /></Box>
@@ -171,11 +179,23 @@ export default function TarjetaEvento({ eventos, clave, alCerrar, alIr, alFormul
           {(e.responsable || (e.participantes?.length ?? 0) > 0) && (
             <Fila icono={<PeopleOutlineIcon fontSize="small" />} texto={[e.responsable ? `${e.responsable} (responsable)` : '', ...(e.participantes ?? []).map((p) => p.nombre)].filter(Boolean).join(', ')} />
           )}
-          {e.descripcion && <Typography variant="body2" sx={SX_DESCRIPCION}>{e.descripcion}</Typography>}
-          {(e.vinculos?.length ?? 0) > 0 && <Fila icono={<LinkOutlinedIcon fontSize="small" />} texto={<Vinculados vinculos={e.vinculos} alVer={setLeyendo} viendo={leyendo} />} />}
+          {detalle?.origen && <Fila icono={<NotesOutlinedIcon fontSize="small" />} texto={<OrigenDetectado origen={detalle.origen} cita={detalle.cita} />} />}
+          {detalle?.texto && <Fila icono={<NotesOutlinedIcon fontSize="small" sx={{ visibility: detalle.origen ? 'hidden' : 'visible' }} />} texto={<TextoRecogido texto={detalle.texto} />} />}
+          {textoAsistencia(e.asistencia) && (
+            <Fila icono={<HowToRegOutlinedIcon fontSize="small" sx={{ color: e.asistencia?.todos ? PALETA.exito : undefined }} />}
+              texto={<Box component="span" sx={{ color: e.asistencia?.todos ? PALETA.exito : 'text.primary', fontWeight: 600 }}>{textoAsistencia(e.asistencia)}</Box>} />
+          )}
+          {(e.vinculos?.length ?? 0) > 0 && <Fila icono={<LinkOutlinedIcon fontSize="small" />} texto={<Vinculados vinculos={e.vinculos} alVer={setLeyendo} viendo={leyendo} evento={soloLectura ? undefined : e.id} alFallar={(t) => avisar(t)} />} />}
           {/* ¿Su aviso sigue en el grupo de Telegram? (2026-12-07, tras el borrado en lote desde Telegram Desktop): una
               línea tenue, sin acciones —quitar y volver a enviar viven en la ficha, donde se decide. */}
-          <MarcaCopiaTelegram copias={e.copias_telegram} fecha={fechaDeCopia} palabras sx={{ fontSize: 12, mt: 0.25 }} />
+          {/* Reservada y sin copia: lo dice ya el interruptor (2026-12-15). */}
+          {!(e.privado && !e.copias_telegram?.length) && (
+            <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 0.5, mt: 0.25, fontSize: 12, color: 'text.disabled' }}>
+              <MarcaCopiaTelegram copias={e.copias_telegram} fecha={fechaDeCopia} palabras sx={{ fontSize: 12 }} />
+              {/* En qué tema está (2026-12-15): el de la solicitud no es el de la actividad confirmada. */}
+              {temasDelAviso(e.copias_telegram) && <span>· {temasDelAviso(e.copias_telegram)}</span>}
+            </Box>
+          )}
         </>
       )}
     </TarjetaRapida>

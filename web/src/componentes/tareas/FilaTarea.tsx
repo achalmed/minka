@@ -5,7 +5,7 @@
  * Pulsar el texto abre la ficha. `compacta` («Mis tareas», 2026-10-18: «hoy abruma»): el título
  * en dos líneas como mucho y debajo solo el plazo, el estado y el avance; lo demás, en la ficha.
  */
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import Box from '@mui/material/Box'
 import ButtonBase from '@mui/material/ButtonBase'
 import Typography from '@mui/material/Typography'
@@ -17,7 +17,9 @@ import ChecklistIcon from '@mui/icons-material/Checklist'
 import { api, PALETA, avisar, entrada, sinMovimiento, filaVelo } from '@qillqa/tiqsi'
 import { avisoBreve, iniciales, nombreDePila } from './apoyo'
 import { avisarCambio, mensajeError } from './datos'
-import { isoDia, textoPlazo } from './calendario'
+import { isoDia, pdfDeVinculo, textoPlazo } from './calendario'
+import { useFichasVinculo } from './fichaVinculo'
+import { leerTituloDocumento, vinculoDelTitulo } from './tituloDocumento'
 import { esDeAgenda } from './organizar'
 import { lecturaPlazoTarea, type TramoPlazo } from './plazoTarea'
 import { COLOR_ESTADO, COLOR_PRIORIDAD, NOMBRE_ESTADO, type Tarea } from './tipos'
@@ -112,31 +114,69 @@ export function CirculoHecha({ t, hecha, alternar, soloLectura }: {
   )
 }
 
-export default function FilaTarea({ t, alAbrir, soloLectura, conResponsable = true, compacta = false, titulo, orden }: {
+/** ¿Ya se vio en pantalla? Una vez visto, queda visto: la ficha del documento se pide solo para las filas a la vista (en
+ *  «Sin fecha» puede haber un centenar). */
+function useVisto(): [React.RefObject<HTMLDivElement | null>, boolean] {
+  const ref = useRef<HTMLDivElement | null>(null)
+  const [visto, setVisto] = useState(false)
+  useEffect(() => {
+    const el = ref.current
+    if (visto || !el) return
+    if (typeof IntersectionObserver === 'undefined') { setVisto(true); return }
+    const o = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { setVisto(true); o.disconnect() } }, { rootMargin: '200px' })
+    o.observe(el)
+    return () => o.disconnect()
+  }, [visto])
+  return [ref, visto]
+}
+
+export default function FilaTarea({ t, alAbrir, soloLectura, conResponsable = true, compacta = false, titulo, orden, sinAccion }: {
   t: Tarea; alAbrir: () => void; soloLectura?: boolean; conResponsable?: boolean; compacta?: boolean
   /** Su lugar en el grupo: las filas entran una tras otra (sin él, sin entrada). */
   orden?: number
   /** Qué mostrar en vez del título entero (las del trámite se leen cortas, 2026-10-19). */
   titulo?: ReactNode
+  /** El grupo ya dice qué hacer («Registrar en el STD»): la fila de un documento empieza por su número. */
+  sinAccion?: boolean
 }) {
   const [hecha, alternar] = useHecha(t)
+  // Una tarea que nombra un documento se lee en partes (2026-12-15, tituloDocumento.ts): qué hacer, el número en azul,
+  // a quién va y el asunto entero; el vínculo con el mismo documento ya no se repite debajo.
+  const doc = titulo === undefined ? leerTituloDocumento(t.titulo) : null
+  const delDoc = doc ? vinculoDelTitulo(t.vinculos, doc) : undefined
+  const otros = delDoc ? t.vinculos.filter((v) => v !== delDoc) : t.vinculos
+  const [ref, visto] = useVisto()
+  const fichas = useFichasVinculo(visto && delDoc && pdfDeVinculo(delDoc.id) !== null ? [delDoc] : [])
+  const entidad = delDoc ? fichas[delDoc.id]?.entidad ?? '' : ''
+  const accion = doc && !sinAccion ? doc.accion : ''
   const cerrada = t.estado === 'hecha' || t.estado === 'cancelada'
 
   const hechos = t.checklist.filter((c) => c.hecha).length
   const plazo = plazoEscrito(t)
   const tachada = hecha || cerrada
   return (
-    <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.25, px: { xs: 1.5, sm: 2 }, py: compacta ? 1 : 1.25, borderBottom: '1px solid', borderColor: compacta ? PALETA.borde : 'divider', ...filaVelo, ...(orden === undefined ? {} : entrada(orden)) }}>
+    <Box ref={ref} sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.25, px: { xs: 1.5, sm: 2 }, py: compacta ? 1 : 1.25, borderBottom: '1px solid', borderColor: compacta ? PALETA.borde : 'divider', ...filaVelo, ...(orden === undefined ? {} : entrada(orden)) }}>
       <CirculoHecha t={t} hecha={hecha} alternar={alternar} soloLectura={soloLectura} />
       <ButtonBase onClick={alAbrir} sx={{ flex: 1, minWidth: 0, minHeight: 24, display: 'block', textAlign: 'left', borderRadius: 1 }}>
-        <Typography sx={{
-          // El tachado llega con transición: la raya siempre está y solo cambia su color (2026-12-13).
-          fontSize: 14, lineHeight: 1.4, textDecoration: 'line-through', textDecorationColor: tachada ? 'currentColor' : 'transparent', color: tachada ? 'text.secondary' : 'text.primary', overflowWrap: 'anywhere',
-          transition: 'color 180ms, text-decoration-color 180ms', '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
-          ...(compacta ? { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' } : {}),
-        }}>
-          {titulo ?? t.titulo}
-        </Typography>
+        {/* Nada cortado con «…» (2026-12-15): el título entero, en las líneas que pida. */}
+        {(!doc || accion) && (
+          <Typography sx={{
+            // El tachado llega con transición: la raya siempre está y solo cambia su color (2026-12-13).
+            fontSize: 14, lineHeight: 1.4, textDecoration: 'line-through', textDecorationColor: tachada ? 'currentColor' : 'transparent', color: tachada ? 'text.secondary' : 'text.primary', overflowWrap: 'anywhere',
+            transition: 'color 180ms, text-decoration-color 180ms', '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
+          }}>
+            {titulo ?? (doc ? accion : t.titulo)}
+          </Typography>
+        )}
+        {doc && (
+          <>
+            <Box sx={{ fontSize: 13, lineHeight: 1.45, mt: accion ? 0.25 : 0, overflowWrap: 'anywhere', opacity: tachada ? 0.6 : 1 }}>
+              <Box component="span" sx={{ fontWeight: 700, letterSpacing: 0.2, color: PALETA.info, whiteSpace: 'nowrap' }}>{doc.numero}</Box>
+              {entidad && <Box component="span" title={delDoc?.id.startsWith('doc:') ? 'Destinatario' : 'Remitente'} sx={{ fontWeight: 600, color: 'text.primary' }}>{` · ${entidad}`}</Box>}
+            </Box>
+            {doc.asunto && <Typography sx={{ fontSize: 13, lineHeight: 1.4, mt: 0.15, color: 'text.secondary', overflowWrap: 'anywhere' }}>{doc.asunto}</Typography>}
+          </>
+        )}
         <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 1.25, rowGap: 0.25, mt: 0.25, fontSize: 12, color: 'text.secondary', '&:empty': { display: 'none' } }}>
           {plazo && (
             <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.25, ...(tachada ? {} : { color: colorTramo(plazo.tramo), fontWeight: plazo.tramo === 'al_dia' ? 400 : 600 }) }}>
@@ -151,18 +191,15 @@ export default function FilaTarea({ t, alAbrir, soloLectura, conResponsable = tr
           {t.checklist.length > 0 && (
             <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.25 }}><ChecklistIcon sx={{ fontSize: 14 }} />{hechos}/{t.checklist.length}</Box>
           )}
-          {!compacta && t.vinculos.length > 0 && (
-            <Tooltip title={t.vinculos.map((v) => v.texto).join(' · ')}>
-              {/* El texto va en su propio span: el «…» no sale sobre un flex (revisión celular 2026-10-12). */}
-              <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.25, maxWidth: { xs: '100%', sm: 260 }, minWidth: 0 }}>
-                <LinkIcon sx={{ fontSize: 14, flexShrink: 0 }} />
-                <Box component="span" sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {t.vinculos.length === 1 ? t.vinculos[0].texto : `${t.vinculos.length} vínculos`}
-                </Box>
-              </Box>
-            </Tooltip>
+          {/* El vínculo, entero y sin el que ya dice el título. */}
+          {!compacta && otros.length > 0 && (
+            <Box component="span" sx={{ display: 'inline-flex', alignItems: 'flex-start', gap: 0.25, minWidth: 0, overflowWrap: 'anywhere' }}>
+              <LinkIcon sx={{ fontSize: 14, flexShrink: 0, mt: '1px' }} />
+              <span>{otros.length === 1 ? otros[0].texto : `${otros.length} vínculos`}</span>
+            </Box>
           )}
-          {!compacta && t.etiquetas.map((e) => <Box key={e} component="span" sx={{ color: PALETA.dorado }}>#{e}</Box>)}
+          {/* En un paso del trámite, «#trámite» lo dice ya el rótulo del grupo. */}
+          {!compacta && t.etiquetas.filter((e) => !(sinAccion && e === 'trámite')).map((e) => <Box key={e} component="span" sx={{ color: PALETA.dorado }}>#{e}</Box>)}
           {!compacta && t.lista && (
             <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}>
               <Box component="span" sx={{ width: 7, height: 7, borderRadius: 0.5, bgcolor: t.lista_color || PALETA.apagado }} />{t.lista}

@@ -9,7 +9,7 @@
 import { useEffect, useRef, useState, type PointerEvent as PointerEventReact, type ReactNode } from 'react'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
-import Chip from '@mui/material/Chip'
+import ButtonBase from '@mui/material/ButtonBase'
 import Dialog from '@mui/material/Dialog'
 import IconButton from '@mui/material/IconButton'
 import Typography from '@mui/material/Typography'
@@ -23,6 +23,9 @@ import VerticalSplitOutlinedIcon from '@mui/icons-material/VerticalSplitOutlined
 import { Link as RouterLink } from 'react-router'
 import { PALETA } from '@qillqa/tiqsi'
 import { MESES, desdeIso, pdfDeVinculo, rutaVinculo, vinculoRetirado } from './calendario'
+import { useFichasVinculo } from './fichaVinculo'
+import { nombreBreve } from './textoBreve'
+import RespuestaInvitado, { MarcaRespuesta } from './RespuestaInvitado'
 import type { Vinculo } from './tipos'
 
 export default function TarjetaRapida({ abierta, identidad, color, fondo, rotulo, marcas, titulo, tachado = false, dia, children, acciones, pie, panel, alCerrar, alAnterior, alSiguiente, posicion, total, queEs, alFormulario, formularioPrincipal = false }: {
@@ -120,7 +123,7 @@ export default function TarjetaRapida({ abierta, identidad, color, fondo, rotulo
             <IconButton size="small" onClick={alSiguiente} disabled={!alSiguiente} aria-label={`${queEs} siguiente`}><ChevronRightIcon /></IconButton>
             <Box sx={{ flex: 1 }} />
             {pie}
-            <Button size="small" variant={formularioPrincipal ? 'contained' : 'outlined'} startIcon={<EditOutlinedIcon />} onClick={alFormulario} sx={{ ml: 0.5 }}>Abrir formulario</Button>
+            <Button size="small" variant={formularioPrincipal ? 'contained' : 'outlined'} startIcon={<EditOutlinedIcon />} onClick={alFormulario} aria-label="Abrir formulario" sx={{ ml: 0.5, whiteSpace: 'nowrap' }}>{celular ? 'Formulario' : 'Abrir formulario'}</Button>
           </Box>
         </Box>
         {panel && (
@@ -175,44 +178,115 @@ export function Situacion({ de }: { de: NonNullable<Vinculo['situacion']> }) {
   )
 }
 
-/** Lo vinculado, con su enlace y, si tiene trámite, en qué va; nada si no hay. */
-export function Vinculados({ vinculos, alVer, viendo }: {
+/** Lo vinculado, una fila por cosa (2026-12-15; antes, pastillas con el nombre entero): nombre corto y en qué va, a quién
+ *  corresponde (fichaVinculo.ts) y su asunto. El nombre completo, en el `title`. */
+export function Vinculados({ vinculos, alVer, viendo, evento, alFallar }: {
   vinculos: Vinculo[]
+  /** La actividad (2026-12-15): con ella, cada invitado lleva su respuesta y se anota desde su fila. */
+  evento?: number
+  alFallar?: (texto: string) => void
   /** Con esto, pulsar un vínculo que sea un archivo lo ABRE AL LADO (2026-12-08) en vez de salir de aquí. */
   alVer?: (id: string) => void
   /** El que se está leyendo en la columna de al lado. */
   viendo?: string | null
 }) {
-  // Con algún estado que mostrar, cada vínculo ocupa el ancho entero: los estados quedan en columna, uno bajo otro.
-  const conEstado = vinculos.some((v) => v.situacion)
-  const sx = { height: 'auto', minHeight: 24, fontSize: 12, bgcolor: PALETA.superficieMedia, maxWidth: '100%', ...(conEstado ? { width: '100%', justifyContent: 'flex-start' } : {}),
-    '& .MuiChip-label': { whiteSpace: 'normal', overflowWrap: 'anywhere', py: 0.25, ...(conEstado ? { display: 'flex', alignItems: 'center', gap: 1, width: '100%' } : {}) } } as const
+  const fichas = useFichasVinculo(vinculos)
   return (
-    <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
-      {vinculos.map((v) => {
+    <Box onPointerDown={(ev) => ev.stopPropagation()} sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', mt: -0.75 }}>
+      {vinculos.map((v, n) => {
         const ruta = rutaVinculo(v.id)
+        const retirado = vinculoRetirado(v.texto)
         // Lo que es un archivo (un oficio, un recibido) se lee aquí mismo; lo demás sigue llevando a su módulo. Lo
         // retirado también abre el panel: ahí se explica en palabras por qué ya no hay PDF.
-        const leible = alVer && (pdfDeVinculo(v.id) !== null || vinculoRetirado(v.texto) !== '')
-        const sxLeyendo = viendo === v.id ? { ...sx, bgcolor: PALETA.superficie, border: '1px solid', borderColor: 'divider' } : sx
-        // «Seguir al lado» (2026-12-13): el documento se abre en su módulo, en el panel de al lado, para continuar su
-        // trámite (firmarlo, enviarlo) sin salir del calendario. Va en el sitio de la equis de la pastilla.
-        const alLado = (r: string | null) => (r && alVer ? {
-          onDelete: () => window.dispatchEvent(new CustomEvent('qillqa:mostrar-relacionado', { detail: { ruta: r, abrir: true } })),
-          deleteIcon: <VerticalSplitOutlinedIcon titleAccess="Abrirlo al lado, en su módulo, para seguir su trámite" sx={{ fontSize: '16px !important' }} />,
-        } : {})
-        const rotulo = conEstado
-          ? <><Box component="span" sx={{ flex: 1, minWidth: 0 }}>{v.texto}</Box>{v.situacion && <Situacion de={v.situacion} />}</>
-          : v.texto
-        return leible
-          ? <Chip key={v.id} size="small" clickable label={rotulo} onClick={() => alVer!(v.id)} sx={sxLeyendo} {...alLado(ruta)} />
-          : ruta
-            ? <Chip key={v.id} size="small" clickable component={RouterLink} to={ruta} label={rotulo} sx={sx} />
-            : <Chip key={v.id} size="small" label={rotulo} sx={sx} />
+        const leible = Boolean(alVer && (pdfDeVinculo(v.id) !== null || retirado !== ''))
+        const b = nombreBreve(v.texto)
+        const f = fichas[v.id]
+        const asunto = f?.asunto || b.asunto
+        // Nada se corta con «…» (2026-12-15, Edison: «hay información que se está perdiendo»): a quién corresponde es lo que
+        // pesa; el número y el asunto acompañan, en letra menor y completos.
+        const contenido = (
+          <>
+            <Box component="span" sx={{ display: 'flex', alignItems: 'baseline', gap: 1 }}>
+              {/* El número, en el tono de los documentos (2026-12-15, Edison: «resaltar el número de documento con otro color»). */}
+              <Box component="span" sx={{ flex: 1, minWidth: 0, fontSize: f?.entidad ? 12 : 14, fontWeight: 700, letterSpacing: 0.2, color: PALETA.info, overflowWrap: 'anywhere' }}>{b.nombre}</Box>
+              {retirado
+                ? <Box component="span" sx={{ fontSize: 11, fontWeight: 600, color: 'text.disabled', flexShrink: 0 }}>{retirado === 'papelera' ? 'En la papelera' : 'Eliminado'}</Box>
+                : v.respuesta ? <MarcaRespuesta r={v.respuesta} /> : v.situacion && <Situacion de={v.situacion} />}
+            </Box>
+            {f?.entidad && (
+              // Sin «Para» ni «De» (2026-12-15, Edison: «ocupa espacio y no sirve»): el sentido queda en el `title`.
+              <Box component="span" title={f.sentido === 'Para' ? 'Destinatario' : 'Remitente'} sx={{ display: 'block', mt: 0.25, fontSize: 14, lineHeight: 1.35, fontWeight: 600, color: 'text.primary', overflowWrap: 'anywhere' }}>{f.entidad}</Box>
+            )}
+            {f?.persona && <Box component="span" sx={{ display: 'block', fontSize: 13, lineHeight: 1.4, color: 'text.primary', whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}>{f.persona}</Box>}
+            {asunto && <Box component="span" sx={{ display: 'block', mt: f?.entidad ? 0.5 : 0, fontSize: 12, lineHeight: 1.45, color: 'text.secondary', overflowWrap: 'anywhere' }}>{asunto}</Box>}
+          </>
+        )
+        const sx = { flex: 1, minWidth: 0, display: 'block', textAlign: 'left', fontFamily: 'inherit', px: 0.75, py: 0.6, minHeight: { xs: 44, sm: 0 }, borderRadius: 1.5, bgcolor: viendo === v.id ? PALETA.superficieMedia : 'transparent' } as const
+        return (
+          <Box key={v.id} sx={{ display: 'flex', alignItems: 'center', ml: -0.75, borderTop: n ? '1px solid' : 'none', borderColor: 'divider', py: 0.25 }}>
+            {leible
+              ? <ButtonBase onClick={() => alVer!(v.id)} title={v.texto} aria-pressed={viendo === v.id} sx={sx}>{contenido}</ButtonBase>
+              : ruta
+                ? <ButtonBase component={RouterLink} to={ruta} title={v.texto} sx={sx}>{contenido}</ButtonBase>
+                : <Box title={v.texto} sx={sx}>{contenido}</Box>}
+            {/* «Seguir al lado» (2026-12-13): el documento, en su módulo y en el panel de al lado, para continuar su
+                trámite. En el celular no hay «al lado»: se abre desde el visor. */}
+            {/* Lo que respondió el invitado (2026-12-15): solo si el servidor ya lo conoce (la clave viene). */}
+            {evento !== undefined && 'respuesta' in v && !retirado && (
+              <RespuestaInvitado evento={evento} destino={v.id} nombre={f?.entidad || b.nombre} respuesta={v.respuesta ?? null} alFallar={alFallar ?? (() => undefined)} />
+            )}
+            {leible && ruta && (
+              <IconButton size="small" aria-label="Abrirlo al lado, en su módulo" title="Abrirlo al lado, en su módulo, para seguir su trámite" sx={{ display: { xs: 'none', sm: 'inline-flex' } }}
+                onClick={() => window.dispatchEvent(new CustomEvent('qillqa:mostrar-relacionado', { detail: { ruta, abrir: true } }))}>
+                <VerticalSplitOutlinedIcon sx={{ fontSize: 16 }} />
+              </IconButton>
+            )}
+          </Box>
+        )
       })}
     </Box>
   )
 }
 
-/** El texto largo, con su propio desplazamiento. */
-export const SX_DESCRIPCION = { color: 'text.primary', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'break-word', minWidth: 0, maxHeight: '12em', overflowY: 'auto' } as const
+/** Un texto largo en tres líneas, con «Ver más» solo si algo quedó fuera (2026-12-15): la tarjeta no muestra párrafos. */
+export function TextoRecogido({ texto }: { texto: string }) {
+  const caja = useRef<HTMLDivElement>(null)
+  const [entero, setEntero] = useState(false)
+  const [sobra, setSobra] = useState(false)
+  useEffect(() => { setEntero(false) }, [texto])
+  useEffect(() => {
+    const c = caja.current
+    if (!c || entero) return
+    const medir = () => setSobra(c.scrollHeight > c.clientHeight + 1)
+    medir()
+    const o = new ResizeObserver(medir)
+    o.observe(c)
+    return () => o.disconnect()
+  }, [texto, entero])
+  return (
+    <Box sx={{ minWidth: 0 }}>
+      <Typography ref={caja} variant="body2" component="div"
+        sx={{ color: 'text.secondary', overflowWrap: 'anywhere', ...(entero ? { whiteSpace: 'pre-wrap' } : { display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }) }}>{texto}</Typography>
+      {(sobra || entero) && (
+        <ButtonBase onPointerDown={(ev) => ev.stopPropagation()} onClick={() => setEntero(!entero)} aria-expanded={entero}
+          sx={{ fontFamily: 'inherit', fontSize: 12, fontWeight: 600, color: 'text.primary', py: 0.5, minHeight: 28 }}>{entero ? 'Ver menos' : 'Ver más'}</ButtonBase>
+      )}
+    </Box>
+  )
+}
+
+/** De dónde salió una actividad detectada: solo el documento; la frase, entera, al pedirla (repite el día y el lugar). */
+export function OrigenDetectado({ origen, cita }: { origen: string; cita: string }) {
+  const [abierta, setAbierta] = useState(false)
+  useEffect(() => { setAbierta(false) }, [cita])
+  return (
+    <Box sx={{ minWidth: 0 }}>
+      <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, flexWrap: 'wrap' }}>
+        <span>Detectado en {origen}</span>
+        <ButtonBase onPointerDown={(ev) => ev.stopPropagation()} onClick={() => setAbierta(!abierta)} aria-expanded={abierta}
+          sx={{ fontFamily: 'inherit', fontSize: 12, fontWeight: 600, color: 'text.primary', minHeight: 24 }}>{abierta ? 'Ocultar' : 'Ver la frase'}</ButtonBase>
+      </Box>
+      {abierta && <Box sx={{ fontSize: 13, color: 'text.secondary', overflowWrap: 'anywhere' }}>«{cita}»</Box>}
+    </Box>
+  )
+}

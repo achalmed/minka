@@ -38,6 +38,8 @@ import AddIcon from '@mui/icons-material/Add'
 import UploadFileOutlinedIcon from '@mui/icons-material/UploadFileOutlined'
 import CalendarMonthOutlinedIcon from '@mui/icons-material/CalendarMonthOutlined'
 import ImageOutlinedIcon from '@mui/icons-material/ImageOutlined'
+import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined'
+import VisibilityOffOutlinedIcon from '@mui/icons-material/VisibilityOffOutlined'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import { api, Marco, BarraModulo, PALETA, ElegirEntrada, hay, BotonRedondo, Cuenta, FranjaTitulo, TINTA, entrada, type ParteContexto } from '@qillqa/tiqsi'
 import ZoomInIcon from '@mui/icons-material/ZoomIn'
@@ -218,6 +220,28 @@ export default function Agenda() {
   const [importar, setImportar] = useState(false)
   const [suscribir, setSuscribir] = useState(false)
   const soloLectura = op ? !op.puede_escribir : false
+  // El interruptor del despacho (2026-12-14): muestra en el calendario, para todo el equipo, lo que está reservado, SIN
+  // publicarlo ni avisar a Telegram. Lo prende o apaga quien puede escribir; su estado vive en el servidor (`opciones`).
+  const [reservadasVisibles, setReservadasVisibles] = useState(false)
+  // La API vieja no trae el campo (undefined): hasta que se reinicie no se ofrece el interruptor, para no dejar un ítem
+  // que daría 404 entre publicar la web y reiniciar la API.
+  const soportaReservadas = op ? op.reservadas_visibles !== undefined : false
+  const leerRef = useRef<((o?: { silencioso?: boolean; fresca?: boolean }) => Promise<void>) | null>(null)
+  useEffect(() => { if (op) setReservadasVisibles(Boolean(op.reservadas_visibles)) }, [op])
+  const cambiarReservadasVisibles = useCallback(async () => {
+    const activo = !reservadasVisibles
+    setReservadasVisibles(activo)  // la UI reacciona ya; si el servidor falla, se revierte
+    try {
+      await api('/api/agenda/reservadas-visibles', { method: 'PUT', body: JSON.stringify({ activo }) })
+      avisoBreve(activo
+        ? 'Las actividades reservadas ahora las ve todo el equipo en el calendario. No se publican ni se avisa a Telegram.'
+        : 'Las actividades reservadas vuelven a verse solo tú (y su responsable).')
+      await leerRef.current?.({ fresca: true })
+    } catch (x) {
+      setReservadasVisibles(!activo)
+      setError(mensajeError(x))
+    }
+  }, [reservadasVisibles])
 
   const [desde, hasta] = useMemo(() => rangoDe(vista, fecha, true), [vista, fecha])
 
@@ -262,6 +286,7 @@ export default function Agenda() {
       setCargando(false)
     }
   }, [desde, hasta])
+  useEffect(() => { leerRef.current = leer }, [leer])
   useEffect(() => void leer(), [leer])
 
   // Arrastrar una tarjeta a otra hora u otro día (2026-11-01): solo la fecha y la hora, por «reprogramar» (lo demás
@@ -399,6 +424,8 @@ export default function Agenda() {
                 !enLista && { etiqueta: 'Copiar como imagen', icono: <ContentCopyIcon fontSize="small" />, alPulsar: () => { copiarCalendario(imagen).then(() => avisoBreve('Imagen copiada: péguela donde quiera enviarla.')).catch((x) => setError(mensajeError(x))) } },
                 // El ajuste a mano de las tarjetas con todo su texto (2026-12-13): quien prefiera la semana baja, la tiene.
                 !enLista && vista !== 'mes' && { etiqueta: completas ? 'Semana compacta (tarjetas bajas)' : 'Tarjetas con todo el texto', icono: completas ? <UnfoldLessIcon fontSize="small" /> : <UnfoldMoreIcon fontSize="small" />, alPulsar: () => ponerCompletas(!completas) },
+                // El interruptor del despacho (2026-12-14): mostrar u ocultar al equipo lo reservado, sin publicarlo.
+                !soloLectura && soportaReservadas && { etiqueta: reservadasVisibles ? 'Ocultar las reservadas al equipo' : 'Mostrar las reservadas al equipo', icono: reservadasVisibles ? <VisibilityOffOutlinedIcon fontSize="small" /> : <VisibilityOutlinedIcon fontSize="small" />, alPulsar: () => { void cambiarReservadasVisibles() } },
                 { etiqueta: 'Ver en otro calendario (ICS)', icono: <CalendarMonthOutlinedIcon fontSize="small" />, alPulsar: () => setSuscribir(true) },
                 !soloLectura && { etiqueta: 'Importar un .ics', icono: <UploadFileOutlinedIcon fontSize="small" />, alPulsar: () => setImportar(true) },
               ]}

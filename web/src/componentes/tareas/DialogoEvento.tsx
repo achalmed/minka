@@ -15,6 +15,10 @@
  * información de este formulario»): «Desde el prompt» también en un evento que ya existe. Allí no agenda nada: lee el
  * texto, dice qué cambiaría en esta ficha y vuelca lo marcado al formulario (`PegarEnFicha`); guardar sigue siendo del
  * botón de siempre.
+ * 2026-12-15 (el foro del sábado que pasó a ser una reunión magisterial): «Reemplazar por otra reunión» vuelve la ficha
+ * el formulario de la reunión nueva, con el motivo y si se avisa; al confirmar nace el evento nuevo, el de ahora queda
+ * cancelado y sus documentos pasan al nuevo, donde «Documentos de…» (`DocumentosAlDia`) los pone al día uno por uno.
+ * La ficha avisa siempre si un documento vinculado habla de otra fecha o de otro tema, y si reemplaza o fue reemplazada.
  */
 import { useEffect, useRef, useState } from 'react'
 import Dialog from '@mui/material/Dialog'
@@ -54,7 +58,9 @@ import AvisoParecido, { useParecido } from './AvisoParecido'
 import { lineaAutoria } from './organizar'
 import { ESTADOS_DE_FECHA, estadoDeFecha, type Alcance } from './estadoDeFecha'
 import type { EventoAgenda, Participante, Recurrencia, Vinculo } from './tipos'
+import { ofrecerPublicar, ponerReserva } from './reserva'
 import { tituloAgenda } from './rotuloAgenda'
+import { AvisosDelEvento, DocumentosAlDia, useDocumentosDelEvento } from './DocumentosAlDia'
 
 interface PersonaDir { id: number; nombre: string; cargo: string }
 
@@ -297,12 +303,23 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
   useEffect(() => { setEstadoDia(estadoGuardado); setAlcance('fecha') }, [estadoGuardado, abierto])
   const cambiaEstadoDia = Boolean(fechaSerie) && estadoDia !== '' && estadoDia !== estadoGuardado
   const diaCorto = fechaSerie ? `${fechaSerie.slice(8, 10)}/${fechaSerie.slice(5, 7)}` : ''
+  // Reemplazar por otra reunión (2026-12-15): la ficha pasa a ser la de la reunión nueva hasta confirmarlo.
+  const [reemplazando, setReemplazando] = useState(false)
+  const [motivo, setMotivo] = useState('')
+  const [avisarReemplazo, setAvisarReemplazo] = useState(true)
+  const [alDia, setAlDia] = useState(false)
+  const [avisarAlDia, setAvisarAlDia] = useState<boolean | undefined>(undefined)
+  const [docsEvento, leerDocs] = useDocumentosDelEvento(idActual, abierto)
+  const puedeReemplazar = Boolean(evento && !evento.recurrencia && !['cancelado', 'realizado', 'descartado'].includes(evento.estado)
+    && !docsEvento?.reemplazo.reemplazado_por)
 
   useEffect(() => {
     if (!abierto) return
     setError('')
     setChoques([])
     setLeyendo(null)
+    setReemplazando(false)
+    setMotivo('')
     if (idActual) {
       setEvento(null)
       api<EventoAgenda>(`/api/agenda/eventos/${idActual}`).then((e) => { setEvento(e); setB(deEvento(e)) }).catch((e) => setError(mensajeError(e)))
@@ -364,6 +381,7 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
         // En una fecha propia de la serie, la serie se guarda solo si cambió algo de ella; el responsable, solo del día.
         const cambioSerie = !(fechaPropia || fechaSerie) || JSON.stringify(datos) !== JSON.stringify(cuerpo(deEvento(evento)))
         if (cambioSerie) await api(`/api/agenda/eventos/${evento.id}`, { method: 'PUT', body: JSON.stringify({ ...datos, version: evento.version }) })
+        if (cambioSerie && evento.estado === 'propuesto' && datos.estado === 'confirmado') await ofrecerPublicar(evento)
         const delDia = { ...(fechaPropia && respDia !== respGuardado ? { responsable_id: respDia } : {}), ...(cambiaEstadoDia ? { estado: estadoDia, alcance } : {}) }
         if (Object.keys(delDia).length) {
           await api(`/api/agenda/eventos/${evento.id}/ocurrencia`, { method: 'POST', body: JSON.stringify({ fecha: fechaPropia ?? fechaSerie, ...delDia }) })
@@ -374,6 +392,44 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
       }
       avisarCambio()
       cerrar()
+    } catch (e) {
+      setError(mensajeError(e))
+    } finally {
+      setOcupado(false)
+    }
+  }
+
+  const empezarReemplazo = () => {
+    if (!evento) return
+    setMotivo('')
+    setAvisarReemplazo(!evento.privado)
+    setReemplazando(true)
+  }
+
+  const cancelarReemplazo = () => {
+    if (evento) setB(deEvento(evento))
+    setReemplazando(false)
+  }
+
+  const reemplazar = async () => {
+    if (!evento) return
+    if (!b.titulo.trim()) return setError('Escriba el tema de la reunión nueva.')
+    if (!motivo.trim()) return setError('Escriba el motivo del cambio: queda en el historial de los dos eventos.')
+    if (!(await confirmar(`¿Reemplazar «${evento.titulo}» por «${b.titulo.trim()}»? La de ahora queda cancelada y sus documentos pasan a la nueva.`
+      + (avisarReemplazo && !evento.privado ? ' Se avisa en el chat y en Telegram.' : ' No se avisa a nadie.'), { aceptar: 'Reemplazar' }))) return
+    setOcupado(true)
+    setError('')
+    try {
+      // Los vínculos no viajan: el servidor pasa los documentos y recibidos de la de ahora a la nueva.
+      const nuevoEvento = await api<{ id: number }>(`/api/agenda/eventos/${evento.id}/reemplazar`, {
+        method: 'POST',
+        body: JSON.stringify({ evento: { ...cuerpo(b), vinculos: [] }, motivo: motivo.trim(), avisar: avisarReemplazo && !evento.privado, version: evento.version }),
+      })
+      setAvisarAlDia(avisarReemplazo && !evento.privado)
+      setReemplazando(false)
+      setOtroId(nuevoEvento.id)
+      setAlDia(true)
+      avisarCambio()
     } catch (e) {
       setError(mensajeError(e))
     } finally {
@@ -399,7 +455,7 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
     if (!privado && !(await confirmar('¿Publicar la actividad? Desde ahora la ve todo el equipo y se avisa en el chat y en el grupo.', { aceptar: 'Publicar' }))) return
     setOcupado(true)
     try {
-      await api(`/api/agenda/eventos/${evento.id}/privado`, { method: 'PUT', body: JSON.stringify({ privado }) })
+      await ponerReserva(evento.id, privado)
       poner('privado', privado)
       setEvento({ ...evento, privado })
       avisarCambio()
@@ -451,6 +507,23 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
       <DialogContent dividers sx={{ display: 'flex', gap: 2, alignItems: 'flex-start' }}>
         <Box sx={{ flex: 1, minWidth: 0, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 2 }}>
         {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
+        {reemplazando && evento ? (
+          <Box sx={{ display: 'grid', gap: 1.5, p: 1.5, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
+            <Typography variant="body2">
+              Reemplazar «{evento.titulo}» por otra reunión. Cambie abajo el tema, los convocados, la hora y el lugar: la de ahora
+              queda cancelada y sus documentos pasan a la nueva, donde se ponen al día uno por uno.
+            </Typography>
+            <TextField label="Motivo del cambio" value={motivo} onChange={(e) => setMotivo(e.target.value)} required size="small"
+              placeholder="El diputado cambió el foro por una reunión magisterial" inputProps={{ maxLength: 500 }} />
+            <FormControlLabel
+              control={<Switch checked={avisarReemplazo && !evento.privado} disabled={evento.privado} onChange={(e) => setAvisarReemplazo(e.target.checked)} />}
+              label={evento.privado ? 'Reservada: no se avisa en el chat ni en Telegram' : 'Avisar en el chat y en Telegram'}
+              sx={{ '& .MuiFormControlLabel-label': { fontSize: 14, color: 'text.secondary' } }}
+            />
+          </Box>
+        ) : (
+          <AvisosDelEvento datos={docsEvento} alAbrirEvento={(id) => setOtroId(id)} alPonerAlDia={() => { setAvisarAlDia(undefined); setAlDia(true) }} />
+        )}
         <AvisoParecido p={parecido} alAbrir={(p) => setOtroId(p.id)} />
         {/* Una SOLICITUD (por confirmar, 2026-10-18; o agendada SOLO desde un documento,
             servicios/agenda_detectada.py): no sale en el calendario hasta confirmarla. */}
@@ -703,16 +776,24 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
         )}
       </DialogContent>
       <DialogActions sx={{ px: 2, flexWrap: 'wrap', gap: 1 }}>
-        {evento && !soloLectura && (
+        {evento && !soloLectura && !reemplazando && (
           <Box sx={{ mr: 'auto', display: 'flex', gap: 1, flexWrap: 'wrap' }}>
             <Button color="error" startIcon={<DeleteOutlineIcon />} onClick={() => void eliminar()}>Eliminar</Button>
             {evento.estado === 'propuesto' && <Button color="inherit" onClick={() => void descartar()} sx={{ color: 'text.secondary' }}>Descartar</Button>}
             {!b.privado && <Button color="inherit" disabled={ocupado} onClick={() => void cambiarReserva(true)} sx={{ color: 'text.secondary' }}>Reservar</Button>}
             {evento.recurrencia && ocurrencia && <Button startIcon={<EventBusyOutlinedIcon />} onClick={() => void omitir()}>Omitir solo esta fecha</Button>}
+            {puedeReemplazar && <Button color="inherit" disabled={ocupado} onClick={empezarReemplazo} sx={{ color: 'text.secondary' }}>Reemplazar por otra reunión</Button>}
+            {(docsEvento?.documentos.length ?? 0) > 0 && (
+              <Button color="inherit" onClick={() => { setAvisarAlDia(undefined); setAlDia(true) }} sx={{ color: 'text.secondary' }}>Documentos</Button>
+            )}
           </Box>
         )}
-        {!soloLectura && <Button onClick={cerrar}>Cancelar</Button>}
-        {!soloLectura && (
+        {!soloLectura && reemplazando && <Button onClick={cancelarReemplazo}>Volver</Button>}
+        {!soloLectura && reemplazando && (
+          <Button variant="contained" onClick={() => void reemplazar()} disabled={ocupado || !b.titulo.trim() || !motivo.trim()}>Reemplazar</Button>
+        )}
+        {!soloLectura && !reemplazando && <Button onClick={cerrar}>Cancelar</Button>}
+        {!soloLectura && !reemplazando && (
           <Button variant="contained" onClick={() => void guardar()} disabled={ocupado || !b.titulo.trim()}>
             {idActual
               ? evento?.estado === 'propuesto' && b.estado === 'confirmado' ? 'Confirmar' : evento?.recurrencia && !fechaPropia && !cambiaEstadoDia ? 'Guardar la serie' : 'Guardar'
@@ -723,6 +804,11 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
       {/* El prompt sobre la ficha abierta: compara con lo que se ve y vuelca lo marcado; guardar es del botón. */}
       <PegarEnFicha abierto={pegarEnFicha} cuerpo={cuerpo(b)} alCerrar={() => setPegarEnFicha(false)}
         alAplicar={(v) => setB((x) => conValores(x, v))} />
+      {idActual && (
+        <DocumentosAlDia abierto={alDia} eventoId={idActual} avisarInicial={avisarAlDia ?? !b.privado}
+          evento={{ titulo: b.titulo, fecha: b.fecha, hora: b.todo_el_dia ? '' : b.hora, lugar: b.lugar }}
+          alCerrar={() => { setAlDia(false); leerDocs() }} />
+      )}
       {/* Celular: no hay «derecha» que valga, el documento ocupa la pantalla y se vuelve a la ficha al cerrarlo. */}
       <Dialog open={Boolean(leyendo) && celular} onClose={() => setLeyendo(null)} fullScreen>
         <Box sx={{ height: '100dvh', p: 1, minHeight: 0 }}>

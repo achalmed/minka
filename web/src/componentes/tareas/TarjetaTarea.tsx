@@ -31,7 +31,7 @@ import { isoDia, mostrarRelacionados, textoPlazo, tituloDia, desdeIso } from './
 import { colorCuadrante, cuadranteDeTarea, fondoCuadrante, nombreCuadrante } from './coloresTarea'
 import { avisarCambio, mensajeError } from './datos'
 import { cambioPara, esAutomatica, esDeAgenda, partesTitulo } from './organizar'
-import TarjetaRapida, { Fila, SX_DESCRIPCION, Vinculados } from './TarjetaRapida'
+import TarjetaRapida, { Fila, TextoRecogido, Vinculados } from './TarjetaRapida'
 import { CUADRANTES, ESTADOS_TAREA, NOMBRE_ESTADO, cuadranteDe, type Cuadrante, type EstadoTarea, type Tarea } from './tipos'
 
 function Desplegable({ texto, disabled, children }: { texto: string; disabled: boolean; children: (cerrar: () => void) => ReactNode }) {
@@ -189,7 +189,7 @@ export default function TarjetaTarea({ tareas, id, alCerrar, alIr, alFormulario,
     >
       {t && (
         <>
-          {asunto && <Typography variant="body2" sx={{ ...SX_DESCRIPCION, maxHeight: '7em' }}>{asunto}</Typography>}
+          {asunto && <TextoRecogido texto={asunto} />}
           <Fila
             icono={<EventOutlinedIcon fontSize="small" />} fuerte={Boolean(t.vence_fecha)}
             texto={t.vence_fecha
@@ -208,7 +208,7 @@ export default function TarjetaTarea({ tareas, id, alCerrar, alIr, alFormulario,
               ))}
             </Box>
           )}
-          {t.descripcion && <Typography variant="body2" sx={SX_DESCRIPCION}>{t.descripcion}</Typography>}
+          {t.descripcion && <TextoRecogido texto={t.descripcion} />}
           {t.vinculos.length > 0 && <Fila icono={<LinkOutlinedIcon fontSize="small" />} texto={<Vinculados vinculos={t.vinculos} />} />}
           {t.entregable_texto && <Fila icono={<TaskAltIcon fontSize="small" />} texto={t.entregable_texto} />}
           <Typography variant="caption" color="text.secondary">

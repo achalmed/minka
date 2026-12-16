@@ -18,6 +18,7 @@ import { sxConfirmar, sxDescartar } from './AccionesActividad'
 import { horaDe, isoDia } from './calendario'
 import type { EventoAgenda } from './tipos'
 import { avisoBreve } from './apoyo'
+import { ofrecerPublicar } from './reserva'
 
 /** La etiqueta de lo que se ve en el calendario sin estar decidido. */
 export function EtiquetaPorConfirmar({ parte = false }: { /** En una columna angosta pasa a dos líneas en vez de cortarse. */ parte?: boolean }) {
@@ -33,8 +34,8 @@ export function LineaChoque({ e }: { e: EventoAgenda }) {
   const choque = e.choques?.[0]
   if (!choque) return null
   return (
-    <Box component="span" sx={{ display: 'block', fontSize: 12, lineHeight: 1.5, color: choque.gravedad === 'alta' ? PALETA.error : PALETA.aviso }}>
-      Coincide con «{choque.titulo}» {horaDe(choque.desde)}{(e.choques?.length ?? 0) > 1 ? ` y ${(e.choques?.length ?? 1) - 1} más` : ''}
+    <Box component="span" sx={{ display: 'block', fontSize: 12, lineHeight: 1.5, overflowWrap: 'anywhere', color: choque.gravedad === 'alta' ? PALETA.error : PALETA.aviso }}>
+      Coincide a las {horaDe(choque.desde)} con {choque.titulo}{(e.choques?.length ?? 0) > 1 ? ` y ${(e.choques?.length ?? 1) - 1} más` : ''}
     </Box>
   )
 }
@@ -80,6 +81,8 @@ export default function AccionesSolicitud({ e, descartada = false, alSalir, extr
       await api(`/api/agenda/eventos/${e.id}/${ruta}`, { method: 'POST', body: cuerpo ? JSON.stringify(cuerpo) : undefined })
       avisoBreve(aviso)
       setMover(false)
+      // Antes de soltar la fila: confirmar algo reservado no avisa a nadie, y hay que decirlo (2026-12-15).
+      if (ruta === 'confirmar') await ofrecerPublicar(e)
       if (ruta !== 'reprogramar') anunciarSolicitudes({ ids: [e.id], cambio: null, sale: ruta !== 'confirmar' })
       if (ruta !== 'confirmar' && ruta !== 'reprogramar') alSalir?.()
       avisarCambio()

@@ -83,6 +83,11 @@ class Detectado:
     hora_fin: time | None
     nombre: str
     frase: str
+    # Lo que dice el texto, tal cual (2026-12-15, para reescribirlo al reemplazar la reunión: `minka/reemplazo.py`): la
+    # fecha («sábado 19 de diciembre»), la hora con su preposición («a las 9:00 a. m.») y el nombre del evento («foro»).
+    fecha_txt: str = ""
+    hora_txt: str = ""
+    nombre_txt: str = ""
 
     @property
     def clave(self) -> str:
@@ -106,7 +111,7 @@ def detectar(texto: str, referencia: date) -> list[Detectado]:
         evento = _EVENTO.search(f)
         if not evento:
             continue
-        fechas: list[tuple[int, date]] = []
+        fechas: list[tuple[int, date, int]] = []
         for m in _FECHA.finditer(f):
             dia, mes, anio = int(m.group(2)), MESES[m.group(3)], int(m.group(4)) if m.group(4) else referencia.year
             try:
@@ -118,17 +123,17 @@ def detectar(texto: str, referencia: date) -> list[Detectado]:
                     d = date(anio + 1, mes, dia)
                 except ValueError:
                     continue
-            fechas.append((m.end(), d))
+            fechas.append((m.end(), d, m.start()))
         for m in _FECHA_NUM.finditer(f):
             try:
-                fechas.append((m.end(), date(int(m.group(3)), int(m.group(2)), int(m.group(1)))))
+                fechas.append((m.end(), date(int(m.group(3)), int(m.group(2)), int(m.group(1))), m.start()))
             except ValueError:
                 continue
         for m in _RELATIVA.finditer(f):
             objetivo = DIAS[m.group(1)]
             delta = (objetivo - referencia.weekday()) % 7 or 7
-            fechas.append((m.end(), referencia + timedelta(days=delta)))
-        for fin_fecha, d in fechas:
+            fechas.append((m.end(), referencia + timedelta(days=delta), m.start()))
+        for fin_fecha, d, ini_fecha in fechas:
             if not (referencia <= d <= referencia + timedelta(days=HORIZONTE)):
                 continue
             # La hora: la primera que sigue a la fecha (o, si no hay, la de la frase).
@@ -141,7 +146,9 @@ def detectar(texto: str, referencia: date) -> list[Detectado]:
             # Las tildes del original y en minúsculas («AUDIENCIA» → «Audiencia»).
             original = frase[evento.start(1):evento.end(1)].lower()
             nombre = original if _sin_tildes(original) == nombre else nombre
-            det = Detectado(d, hora, hora_fin, nombre[:1].upper() + nombre[1:], frase[:500])
+            det = Detectado(d, hora, hora_fin, nombre[:1].upper() + nombre[1:], frase[:500],
+                            fecha_txt=frase[ini_fecha:fin_fecha], hora_txt=frase[h.start():h.end()].rstrip() if h else "",
+                            nombre_txt=frase[evento.start(1):evento.end(1)])
             salida.setdefault(det.clave, det)
     # El mismo día con y sin hora (el asunto lo anuncia sin hora; el cuerpo, con ella): queda
     # el que tiene hora.
@@ -165,6 +172,25 @@ def tipo_de(frase: str) -> str:
     if re.search(r"\bsemana de representacion\b", f):
         return "semana_representacion"   # «…durante la Semana de Representación» (2026-12-11): su tema del chat es el suyo
     return "externa"
+
+
+INACTIVOS_DETECCION = ("cancelado", "descartado", "suspendido")
+
+
+async def _agendado_a_la_hora(sesion, d: Detectado):
+    """El evento que una persona puso en la agenda a la MISMA hora que anuncia el documento (vivo, no de día entero), o
+    None. Sin hora en el texto no hay con qué identificarlo."""
+    from sqlalchemy import and_, select
+
+    from minka.modelos import EventoAgenda
+
+    if not d.hora:
+        return None
+    objetivo = datetime.combine(d.fecha, d.hora, ZONA)
+    return (await sesion.execute(select(EventoAgenda).where(and_(
+        EventoAgenda.inicio == objetivo, EventoAgenda.todo_el_dia.is_(False), EventoAgenda.origen != "detectado",
+        EventoAgenda.estado.notin_(INACTIVOS_DETECCION),
+    )).order_by(EventoAgenda.id).limit(1))).scalars().first()
 
 
 async def _ya_agendado(sesion, d: Detectado) -> bool:
@@ -456,6 +482,15 @@ async def sincronizar_documento(sesion, ficha: dict, usuario) -> int:
             actuales = (await vinculos_de(sesion, [f"evento:{otro.id}"])).get(f"evento:{otro.id}", [])
             await poner_vinculos(sesion, f"evento:{otro.id}", actuales + [origen], usuario.id if usuario else None)
             por_dia[d.fecha.isoformat()] = otro
+            continue
+        # Lo que ya está agendado a mano A ESA MISMA HORA es la misma actividad (2026-12-15, Edison: «el oficio múltiple
+        # no está en la tarjeta de APAFAS… debe ser automático»): el documento se vincula a ese evento en vez de quedar
+        # suelto. Solo con hora exacta: a menos de una hora puede ser otra reunión del mismo día.
+        if (mismo := await _agendado_a_la_hora(sesion, d)) is not None:
+            actuales = (await vinculos_de(sesion, [f"evento:{mismo.id}"])).get(f"evento:{mismo.id}", [])
+            if origen not in actuales:
+                await poner_vinculos(sesion, f"evento:{mismo.id}", actuales + [origen], usuario.id if usuario else None)
+            por_dia[d.fecha.isoformat()] = mismo
             continue
         if await _ya_agendado(sesion, d):
             continue

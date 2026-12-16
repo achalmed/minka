@@ -27,6 +27,7 @@ import { ESTADOS_DE_FECHA, type Alcance } from './estadoDeFecha'
 import type { EventoAgenda } from './tipos'
 import { avisoBreve } from './apoyo'
 import { estadosPara } from './estadosDeTarjeta'
+import { ofrecerPublicar } from './reserva'
 
 const ICONO: Record<string, React.ReactNode> = {
   confirmado: <CheckIcon fontSize="small" />, descartado: <CloseIcon fontSize="small" />, suspendido: <PauseIcon fontSize="small" />,
@@ -64,6 +65,7 @@ export async function cambiarEstado(e: EventoAgenda, estado: string, alcance: Al
   } : undefined
   avisoBreve(HECHO[estado] ?? 'Estado cambiado.', deshacer)
   avisarCambio()
+  if (estado === 'confirmado' && await ofrecerPublicar(e)) avisarCambio()
 }
 
 /** «Estado ▾»: Confirmar y Descartar (o Cancelar, en una serie) arriba y con color; debajo, lo demás. */

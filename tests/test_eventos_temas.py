@@ -299,3 +299,49 @@ def test_vincular_un_recibido_a_lo_ya_agendado_por_la_api(monkeypatch):
     s = SesionApi()
     asyncio.run(api_agenda.vincular(9, api_agenda.VincularEntrada(destino="doc:3"), u, s))
     assert not s.salidas()
+
+
+def test_un_oficio_a_la_hora_de_un_evento_puesto_a_mano_se_vincula_a_el(monkeypatch):
+    """2026-12-15 (Edison: «el oficio múltiple no está en la tarjeta de APAFAS»): el documento que anuncia la reunión a la
+    misma hora que un evento agendado a mano se vincula a ese evento, sin proponer otro."""
+    from minka import tareas as svc_tareas
+    from minka import tareas_automaticas
+
+    manana = (datetime.now(LIMA) + timedelta(days=3)).date()
+    a_mano = SimpleNamespace(id=268, titulo="Reunión con los padres de familia")
+    puestos = []
+
+    async def ninguno(*_a, **_k):
+        return []
+
+    async def vacio(*_a, **_k):
+        return set()
+
+    async def nada(*_a, **_k):
+        return None
+
+    async def ese(*_a, **_k):
+        return a_mano
+
+    async def vinculos(_s, claves):
+        return {c: ["doc:618"] for c in claves}
+
+    async def poner(_s, entidad, destinos, _u):
+        puestos.append((entidad, destinos))
+
+    monkeypatch.setattr(agenda_detectada, "_vinculados", ninguno)
+    monkeypatch.setattr(agenda_detectada, "_descartados", vacio)
+    monkeypatch.setattr(agenda_detectada, "_actividad_de_otro", nada)
+    monkeypatch.setattr(agenda_detectada, "_agendado_a_la_hora", ese)
+    monkeypatch.setattr(agenda_detectada, "recomponer_de_documento", nada)
+    monkeypatch.setattr(tareas_automaticas, "recomponer_de_documento", nada)
+    monkeypatch.setattr(svc_tareas, "vinculos_de", vinculos)
+    monkeypatch.setattr(svc_tareas, "poner_vinculos", poner)
+    ficha = {"id": 642, "fecha_campo": date.today().isoformat(), "asunto_campo": "Invitación", "numero": "OM-0020",
+             "etiqueta": "OM-0020", "destinatario_institucion": "APAFA",
+             "texto": f"Los invitamos a la reunión con los padres de familia del {manana.day:02d}/{manana.month:02d}/{manana.year} a las 16:00 horas."}
+    monkeypatch.setattr(agenda_detectada, "_etiquetas_doc", lambda _f: ("OM-0020", "OM-0020"))
+    s = Sesion()
+    n = asyncio.run(agenda_detectada.sincronizar_documento(s, ficha, SimpleNamespace(id=4)))
+    assert n == 0
+    assert puestos == [("evento:268", ["doc:618", "doc:642"])]

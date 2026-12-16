@@ -31,6 +31,7 @@ import { nombreDePila } from './apoyo'
 import { tituloAgenda } from './rotuloAgenda'
 import { COLOR_TIPO, FONDO_TIPO, NOMBRE_TIPO, type EventoAgenda, type Feriado, type Tarea } from './tipos'
 import { detalleSegun, puntosSegun, type ModoTarjeta } from './tarjetaModo'
+import { avanceDe, dondeVaAhora, queda, yaPaso } from './lineaAhora'
 import { PuntoSituacion } from './TarjetaRapida'
 
 export type VistaCalendario = 'mes' | 'semana' | 'tres' | 'dia'
@@ -103,7 +104,7 @@ function Puntos({ de }: { de: ReturnType<typeof puntosSegun> }) {
   return <Box component="span" sx={{ display: 'inline-flex', gap: '3px', mr: 0.5, verticalAlign: 'middle' }}>{de.map((s, i) => <PuntoSituacion key={i} clave={s.clave} />)}</Box>
 }
 /** El minuto del día en que estamos, al día: la línea de la hora actual avanza sin recargar. */
-function useMinutoActual(): Date {
+export function useMinutoActual(): Date {
   const [ahora, setAhora] = useState(() => new Date())
   useEffect(() => {
     const t = window.setInterval(() => setAhora(new Date()), 60_000)
@@ -133,7 +134,7 @@ export const hueco = () => ({
   border: `1.5px solid color-mix(in srgb, ${PALETA.texto} 55%, ${PALETA.superficie})`,
 })
 
-function Pastilla({ e, alAbrir, compacta, entera, columnaCruce, modo = 'lugar' }: { e: EventoAgenda; alAbrir: () => void; compacta?: boolean; entera?: boolean; columnaCruce?: boolean; modo?: ModoTarjeta }) {
+function Pastilla({ e, alAbrir, compacta, entera, modo = 'lugar', ahora }: { e: EventoAgenda; alAbrir: () => void; compacta?: boolean; entera?: boolean; columnaCruce?: boolean; modo?: ModoTarjeta; /** Solo hoy: lo que ya pasó y lo que está en curso. */ ahora?: Date }) {
   const color = COLOR_TIPO[e.tipo] ?? PALETA.textoTenue
   const fondo = FONDO_TIPO[e.tipo] ?? PALETA.superficieMedia
   // `entera` (la semana del celular, 2026-10-19): el título completo en varias líneas, la hora de
@@ -141,29 +142,62 @@ function Pastilla({ e, alAbrir, compacta, entera, columnaCruce, modo = 'lugar' }
   // Sin caja, sin barra ni relleno (2026-10-19, «limpio, moderno, minimalista»): la hora lleva el
   // color del tipo; lo por confirmar, hueco y con su etiqueta; el cruce, su icono.
   if (entera) {
+    // Una TARJETA por actividad (2026-12-15, Edison: «que los eventos sean tarjetas elegantes, con su indicador de hora»):
+    // blanca y con sombra leve sobre el fondo de la lista; a la izquierda la hora, grande en el tono del tipo, y su fin
+    // debajo; a la derecha el título entero y el lugar. Hoy, lo que ya pasó se aquieta y lo que está en curso lleva su
+    // barra de avance (lineaAhora.ts). Lo por confirmar sigue hueco y con su etiqueta.
+    const avance = ahora ? avanceDe(e, ahora) : null
+    const paso = ahora ? yaPaso(e, ahora) : false
+    const tonoHora = propuesto(e) ? PALETA.textoSecundario : color
+    const lugar = modo === 'lugar' ? [PALABRA_ESTADO[e.estado], e.lugar].filter(Boolean).join(' · ') : null
     return (
       <ButtonBase
         onClick={(ev) => { ev.stopPropagation(); alAbrir() }}
+        aria-label={`${e.todo_el_dia ? 'Todo el día' : `${horaDe(e.inicio)}${e.fin ? ` a ${horaDe(e.fin)}` : ''}`}: ${tituloAgenda(e.titulo)}${e.lugar ? `, ${e.lugar}` : ''}${propuesto(e) ? POR_CONFIRMAR : ''}${avance !== null ? ', en curso' : paso ? ', ya pasó' : ''}`}
         sx={{
-          display: 'flex', alignItems: 'flex-start', gap: 1.5, width: '100%', justifyContent: 'flex-start', textAlign: 'left',
-          px: 0.5, py: 0.75, borderRadius: 1.5, opacity: tachado(e) ? 0.6 : 1,
-          ...(propuesto(e) ? hueco() : {}),
-          '&:hover': { bgcolor: 'action.hover' },
+          display: 'block', width: '100%', textAlign: 'left', fontFamily: 'inherit', borderRadius: 3, overflow: 'hidden',
+          bgcolor: PALETA.superficie, boxShadow: PALETA.sombra, border: '1px solid', borderColor: PALETA.borde,
+          opacity: tachado(e) ? 0.55 : paso ? 0.62 : 1, transition: 'box-shadow .15s, opacity .3s',
+          ...(propuesto(e) ? { ...hueco(), boxShadow: 'none' } : {}),
+          '&:hover': { boxShadow: `0 1px 2px rgba(0,0,0,.06), 0 6px 20px rgba(0,0,0,.08)` },
         }}
       >
-        {/* Título primero y la hora debajo (Edison, 2026-10-19 por la tarde). */}
-        <Box sx={{ minWidth: 0, flex: 1 }}>
-          <Typography sx={{ fontSize: 14, lineHeight: 1.35, overflowWrap: 'anywhere', color: 'text.primary', textDecoration: tachado(e) ? 'line-through' : 'none' }}>
-            {tituloAgenda(e.titulo)}{propuesto(e) && <>{' '}<EtiquetaPorConfirmar /></>}
-          </Typography>
-          {/* Columnas fijas (Edison, 2026-10-19: «alineadas en la misma columna sin moverse»): la hora,
-              la marca de cruce (si algún evento de la lista la lleva) y el lugar; nada se parte. */}
-          <Typography variant="caption" component="div" sx={{ display: 'grid', gridTemplateColumns: columnaCruce ? '88px 46px minmax(0, 1fr)' : '88px minmax(0, 1fr)', columnGap: 0.75, alignItems: 'start', lineHeight: 1.3, mt: 0.15, color: 'text.secondary' }}>
-            <Box component="span" sx={{ fontWeight: 700, whiteSpace: 'nowrap', color: propuesto(e) ? PALETA.textoSecundario : color }}>{e.todo_el_dia ? 'Todo el día' : `${horaDe(e.inicio)}${e.fin ? `–${horaDe(e.fin)}` : ''}`}</Box>
-            {columnaCruce && <Box component="span">{e.choque && <MarcaCruce />}</Box>}
-            {/* El estado que no es el normal, con su palabra (el tachado solo va en el título). */}
-            <Box component="span" sx={{ overflowWrap: 'anywhere' }}>{modo === 'lugar' ? [PALABRA_ESTADO[e.estado], e.lugar].filter(Boolean).join(' · ') : <><Puntos de={puntosSegun(e, modo)} />{detalleDe(e, modo)}</>}</Box>
-          </Typography>
+        <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5, px: 1.5, py: 1.25 }}>
+          {/* La hora en su columna fija: todas las tarjetas alinean el título en la misma vertical. */}
+          <Box sx={{ width: 50, flexShrink: 0, pt: '1px', fontVariantNumeric: 'tabular-nums' }}>
+            {e.todo_el_dia
+              ? <Box sx={{ fontSize: 12, fontWeight: 700, lineHeight: 1.25, color: tonoHora }}>Todo<br />el día</Box>
+              : <>
+                  <Box sx={{ fontSize: 16, fontWeight: 700, lineHeight: 1.2, letterSpacing: -0.2, color: tonoHora }}>{horaDe(e.inicio)}</Box>
+                  {e.fin && <Box sx={{ fontSize: 12, lineHeight: 1.4, color: 'text.secondary' }}>{horaDe(e.fin)}</Box>}
+                </>}
+          </Box>
+          <Box sx={{ minWidth: 0, flex: 1 }}>
+            <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+              <Typography sx={{ flex: 1, minWidth: 0, fontSize: 15, fontWeight: 600, lineHeight: 1.35, overflowWrap: 'anywhere', color: 'text.primary', textDecoration: tachado(e) ? 'line-through' : 'none' }}>
+                {e.recurrencia && <RepeatIcon sx={{ fontSize: 13, color: 'text.secondary', mr: 0.5, verticalAlign: '-1px' }} />}
+                {tituloAgenda(e.titulo)}
+              </Typography>
+              {propuesto(e) && <Box sx={{ flexShrink: 0, mt: 0.15 }}><EtiquetaPorConfirmar /></Box>}
+            </Box>
+            {(lugar || e.choque || modo !== 'lugar') && (
+              <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 0.75, mt: 0.4, fontSize: 13, lineHeight: 1.4, color: 'text.secondary' }}>
+                {e.choque && <Box component="span" sx={{ flexShrink: 0 }}><MarcaCruce /></Box>}
+                <Box component="span" sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>{lugar ?? <><Puntos de={puntosSegun(e, modo)} />{detalleDe(e, modo)}</>}</Box>
+              </Box>
+            )}
+            {avance !== null && ahora && (
+              <Box sx={{ mt: 1 }}>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 600, color: PALETA.error, mb: 0.4 }}>
+                  <span>En curso</span><span>{queda(e, ahora)}</span>
+                </Box>
+                <Box role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(avance * 100)} aria-label="Avance de la actividad"
+                  sx={{ height: 4, borderRadius: 999, bgcolor: PALETA.superficieMedia, overflow: 'hidden' }}>
+                  <Box sx={{ height: '100%', width: `${avance * 100}%`, bgcolor: PALETA.error, borderRadius: 999, transition: 'width 600ms', '@media (prefers-reduced-motion: reduce)': { transition: 'none' } }} />
+                </Box>
+              </Box>
+            )}
+          </Box>
         </Box>
       </ButtonBase>
     )
@@ -619,32 +653,61 @@ function Columnas({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea
   )
 }
 
-/** La semana como lista por día (celular). */
-function ListaSemana({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea, alNuevo, tarjeta }: Omit<Props, 'vista' | 'fecha' | 'alIrADia'> & { dias: Date[] }) {
-  const hoy = isoDia(new Date())
-  // La columna del cruce se reserva en toda la lista si algún evento la necesita: así no se mueve.
-  const hayCruce = eventos.some((e) => e.choque)
+/** La tarjeta de una actividad, la de la lista del celular, para quien muestra el día fuera del calendario (la vista «Hoy»
+ *  de Tareas, 2026-12-15). `ahora`, solo hoy. */
+export function TarjetaActividad(p: { e: EventoAgenda; alAbrir: () => void; ahora?: Date }) {
+  return <Pastilla {...p} entera />
+}
+
+/** La línea de la hora actual entre las tarjetas de hoy (2026-12-15): la hora, su punto y la raya, en el rojo de la franja. */
+export function LineaAhora({ ahora }: { ahora: Date }) {
+  const hora = `${String(ahora.getHours()).padStart(2, '0')}:${String(ahora.getMinutes()).padStart(2, '0')}`
   return (
-    <Box sx={{ display: 'grid', gap: 1.25, bgcolor: 'background.paper', borderRadius: RADIO_REJILLA, border: '1px solid', borderColor: PALETA.borde, p: 1.5 }}>
+    <Box role="img" aria-label={`Ahora: ${hora}`} sx={{ display: 'flex', alignItems: 'center', gap: 0.75, my: -0.25, px: 0.25 }}>
+      <Box component="span" sx={{ width: 50, flexShrink: 0, fontSize: 12, fontWeight: 700, color: PALETA.error, fontVariantNumeric: 'tabular-nums', textAlign: 'right', pr: 0.5 }}>{hora}</Box>
+      <Box component="span" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: PALETA.error, flexShrink: 0 }} />
+      <Box component="span" sx={{ flex: 1, height: 2, borderRadius: 1, bgcolor: PALETA.error }} />
+    </Box>
+  )
+}
+
+/** La semana como lista por día (celular): tarjetas sobre el fondo y, hoy, la línea de la hora que avanza. */
+function ListaSemana({ dias, eventos, tareas, feriados, alAbrirEvento, alAbrirTarea, alNuevo, tarjeta }: Omit<Props, 'vista' | 'fecha' | 'alIrADia'> & { dias: Date[] }) {
+  const ahora = useMinutoActual()
+  const hoy = isoDia(ahora)
+  return (
+    <Box sx={{ display: 'grid', gap: 2, bgcolor: PALETA.fondo, borderRadius: RADIO_REJILLA, border: '1px solid', borderColor: PALETA.borde, p: 1.5 }}>
       {dias.map((d) => {
         const iso = isoDia(d)
         const ev = eventosDelDia(eventos, iso)
         const ts = tareas.filter((t) => t.vence_fecha === iso)
+        const esHoy = iso === hoy
+        const linea = esHoy ? dondeVaAhora(ev, ahora) : -1
         return (
-          // Cada día es un encabezado y sus filas, sin caja (2026-10-19); «+» agenda ese día.
-          <Box key={iso} sx={{ pb: 1 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 0.5, mb: 0.25 }}>
-              <Typography sx={{ fontWeight: 700, fontSize: 16, '&::first-letter': { textTransform: 'uppercase' }, color: iso === hoy ? 'primary.main' : esFeriado(feriados?.[iso]) ? PALETA.error : 'text.primary' }}>{tituloDia(d)}</Typography>
+          // Cada día, su encabezado y sus tarjetas; «+» agenda ese día.
+          <Box key={iso}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 0.5, mb: 0.75 }}>
+              <Typography sx={{ fontWeight: 700, fontSize: 17, '&::first-letter': { textTransform: 'uppercase' }, color: esHoy ? 'primary.main' : esFeriado(feriados?.[iso]) ? PALETA.error : 'text.primary' }}>{tituloDia(d)}</Typography>
               {/* Hoy lo dice: en tinta, el color del título no lo distingue de los demás días (2026-12-13). */}
-              {iso === hoy && <Box component="span" sx={{ fontSize: 12, fontWeight: 700, lineHeight: '20px', px: 1, borderRadius: 999, bgcolor: 'primary.main', color: 'primary.contrastText' }}>Hoy</Box>}
+              {esHoy && <Box component="span" sx={{ fontSize: 12, fontWeight: 700, lineHeight: '20px', px: 1, borderRadius: 999, bgcolor: 'primary.main', color: 'primary.contrastText' }}>Hoy</Box>}
               <Box sx={{ flex: 1 }} />
-              <IconButton size="small" onClick={() => alNuevo(iso)} aria-label={`Agendar el ${tituloDia(d)}`} sx={{ color: 'text.disabled' }}><AddIcon sx={{ fontSize: 18 }} /></IconButton>
+              <IconButton size="small" onClick={() => alNuevo(iso)} aria-label={`Agendar el ${tituloDia(d)}`} sx={{ color: 'text.secondary' }}><AddIcon sx={{ fontSize: 20 }} /></IconButton>
             </Box>
             <Box sx={{ px: 0.5 }}><NombresFeriado fs={feriados?.[iso]} /></Box>
             {ev.length + ts.length === 0 && <Typography variant="caption" sx={{ display: 'block', px: 0.5, color: 'text.disabled' }}>Nada agendado</Typography>}
-            <Box sx={{ display: 'grid', gap: 0.75 }}>
-              {ev.map((e) => <Pastilla key={e.clave ?? e.id} e={e} entera columnaCruce={hayCruce} modo={tarjeta} alAbrir={() => alAbrirEvento(e)} />)}
-              {ts.map((t) => <PastillaTarea key={t.id} t={t} conResponsable alAbrir={() => alAbrirTarea(t)} />)}
+            <Box sx={{ display: 'grid', gap: 1 }}>
+              {ev.map((e, n) => (
+                <Box key={e.clave ?? e.id} sx={{ display: 'grid', gap: 1 }}>
+                  {n === linea && <LineaAhora ahora={ahora} />}
+                  <Pastilla e={e} entera modo={tarjeta} ahora={esHoy ? ahora : undefined} alAbrir={() => alAbrirEvento(e)} />
+                </Box>
+              ))}
+              {esHoy && ev.length > 0 && linea === ev.length && <LineaAhora ahora={ahora} />}
+              {ts.length > 0 && (
+                <Box sx={{ bgcolor: PALETA.superficie, borderRadius: 3, border: '1px solid', borderColor: PALETA.borde, px: 1, py: 0.5 }}>
+                  {ts.map((t) => <PastillaTarea key={t.id} t={t} conResponsable alAbrir={() => alAbrirTarea(t)} />)}
+                </Box>
+              )}
             </Box>
           </Box>
         )

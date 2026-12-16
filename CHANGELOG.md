@@ -6,6 +6,77 @@ estado: activo
 
 ## [Unreleased]
 
+- **Reemplazar una reunión por otra, desde su ficha** (2026-12-15: el foro con trabajadores municipales del sábado 19
+  pasó a ser una reunión magisterial y los oficios siguieron hablando del foro). «Reemplazar por otra reunión» vuelve la
+  ficha el formulario de la reunión nueva (tema, convocados, hora, lugar) con el motivo y si se avisa: nace el evento
+  nuevo, el de ahora queda cancelado, los dos se citan («Reemplaza a…», «Reemplazado por…») y los documentos y
+  recibidos pasan al nuevo. «Documentos de…» los pone al día uno por uno según su trámite: el borrador se reescribe
+  (fecha, hora o tema, con vista previa) o, si era de otro asunto, se desvincula y se archiva; el numerado sin entregar
+  se corrige en él mismo y se vuelve a firmar; lo ya entregado se precisa o se deja sin efecto con un borrador de
+  oficio vinculado. La ficha avisa siempre si un documento vinculado habla de otra fecha o de otro tema. Con «Avisar»
+  apagado, o reservada, nada sale al chat ni a Telegram (`reemplazo.py`, `acciones.reemplazar_evento`,
+  `POST /eventos/{id}/reemplazar`, `GET /eventos/{id}/documentos`, `POST /eventos/{id}/desvincular`,
+  `DocumentosAlDia.tsx`, `reemplazo.ts`). `agenda_detectada.detectar` guarda además el texto tal cual de la fecha, la
+  hora y el nombre de la actividad.
+- **Las tareas de un documento se leen en partes** (2026-12-15, Edison, sobre «Pendientes» y el trámite: «cómo podemos
+  mejorar estos también»). Una tarea que nombra un documento («Subir el cargo de recepción de Oficio N°0087-… · Solicitud…»)
+  ya no va de corrido: dice qué hacer, el número en azul («Oficio 0087»), a quién va (la institución, pedida solo para las
+  filas a la vista) y el asunto entero, sin «…». El vínculo con el mismo documento ya no se repite debajo, ni asoma crudo
+  como «doc:297». En «Todas», cada grupo por plazo pone primero lo propio y después el trámite por paso, con su rótulo,
+  sus primeros cinco y «Ver las N»; dentro de un paso la fila empieza por el número y no repite «#trámite»
+  (`tituloDocumento.ts`, `FilaTarea.tsx`, `Tareas.tsx`).
+
+- **La agenda del celular, en tarjetas y con la hora que avanza** (2026-12-15, Edison: «que los eventos sean tarjetas
+  elegantes, con su indicador de hora; hoy, una línea que va avanzando con el tiempo»). Cada actividad es una tarjeta
+  blanca sobre el fondo de la lista: la hora grande en el tono de su tipo y su fin debajo, en una columna fija, y a la
+  derecha el título entero y el lugar. Hoy, una línea roja con la hora se pone entre lo que ya empezó y lo que viene y
+  avanza cada minuto; lo que está en curso lleva «En curso · quedan 25 min» y su barra de avance, y lo que ya pasó se
+  aquieta (`lineaAhora.ts`, `Calendario.tsx`). Igual en «Agenda de hoy» de Tareas → Hoy, que además ya no deja lo que
+  cruza horario por delante: va lo de todo el día y después por la hora (`PanelHoy.tsx`). En la tarjeta de la actividad, cada documento vinculado ya no dice «Para»
+  ni «De» (ocupaban sitio) y su número va en azul.
+
+- **La respuesta de cada invitado** (2026-12-15, Edison, por la reunión con la DRAA, Agro Rural, el INIA y Sierra Azul:
+  «solo INIA ha confirmado; confirmar por invitado, no en general»). Cada oficio del despacho vinculado a una actividad es un
+  invitado, con su respuesta en su fila en lugar de «Enviado»: **Confirmó**, **Pide reprogramar** o **No asistirá**, con
+  el medio (documento, WhatsApp, llamada, correo, en persona), el día y una nota. Se anota a mano desde la tarjeta
+  («Respuesta» / «Cambiar») o la pone sola el recibido que contesta el oficio (por su tipo de respuesta: confirma,
+  autoriza o niega). Lo que anotó una persona no lo pisa un documento. Arriba, «2 de 4 confirmaron · 1 no asistirá»; la
+  confirmación general, cuando todos confirman. Con varios invitados, la respuesta de uno ya no confirma, cancela ni
+  mueve la actividad entera; con uno solo, sigue como antes. Se guarda en el vínculo (`minka_vinculos.datos`), sin
+  migración (`minka/respuestas.py`, `PUT /api/agenda/eventos/{id}/respuesta`, «agenda.v1».respuesta_de_invitado,
+  `agenda_cambios.py`, `RespuestaInvitado.tsx`).
+
+- **La tarjeta de una actividad, sin párrafos** (2026-12-15, Edison, desde el celular: «abrumador… no quiero textos en
+  modo párrafos»). El mismo asunto salía hasta cuatro veces. Cada documento vinculado es una fila: «Oficio 0287», en qué
+  va, **para quién es o de quién viene** (institución u organización, y la persona) y su asunto completo, sin «…»; el visor lleva una sola línea de pestañas con el nombre corto y el punto del estado; el
+  detalle escrito se recoge con «Ver más», y de lo detectado queda el documento, con su frase al pedirla. Rige también en las tareas y en el visor del formulario. Lo guardado no cambia
+  (`web/src/componentes/tareas/textoBreve.ts`, `fichaVinculo.ts`, `TarjetaRapida.tsx`, `VisorVinculos.tsx`).
+
+- **La tarjeta de una actividad dice si está reservada, y deja publicarla ahí mismo** (2026-12-15, Edison, sobre una
+  reunión que confirmó y no llegó al grupo: «¿cómo sé que está marcada como reservada?»). Confirmar no publica, y la
+  pantalla no lo decía. Ahora la tarjeta trae el interruptor «Reservada», que publica (preguntando antes) o vuelve a
+  reservar; y al confirmar algo reservado, desde la tarjeta, la lista «Por confirmar», el menú «Estado», el formulario o
+  un documento, se pregunta si publicarlo: cerrar la pregunta lo deja confirmado y reservado. La línea «en el grupo» dice
+  además en qué tema está el aviso, porque el de la solicitud no es el de la actividad confirmada
+  (`web/src/componentes/tareas/reserva.ts`, `InterruptorReserva.tsx`).
+- **En el celular, los documentos vinculados ya no se enciman** (2026-12-15): en la tarjeta de la actividad, un nombre de
+  varias líneas se salía de su pastilla (`web/src/componentes/tareas/TarjetaRapida.tsx`).
+
+- **La etiqueta «Por confirmar» de la lista ya no se ve desordenada** (2026-12-14, Edison: «alinear verticalmente, se
+  ve desordenado»): en la lista de la agenda del celular iba pegada al final del título y, como los títulos miden
+  distinto, cada etiqueta caía a una altura. Ahora va en columna fija arriba a la derecha, todas a la misma altura
+  (`web/src/componentes/tareas/Calendario.tsx`).
+
+- **Un interruptor para que el equipo vea lo reservado sin publicarlo** (2026-12-14, Edison: «la secretaria no puede
+  visualizar las tarjetas en el calendario… ese filtro de visibilidad debo poder activar y desactivar manualmente»). Lo
+  que uno crea en la agenda nace reservado y solo lo ve su autor; publicarlo lo anuncia a Telegram. Faltaba un punto
+  medio: mostrar los borradores a todo el equipo SIN publicarlos ni confirmarlos. En el menú de la Agenda, «Mostrar las
+  reservadas al equipo» prende, para todo el despacho, que las reservadas se vean en el calendario y en «Por confirmar»;
+  no toca `privado`, así que nada sale a Telegram y nada se confirma. Se apaga igual de fácil. El ajuste vive en el
+  servidor (`agenda_reservadas_visibles`); `visibles_para(todas=True)` lo aplica a la lectura, y `GET/PUT
+  /api/agenda/reservadas-visibles` lo gobiernan. El ítem solo aparece cuando la API ya conoce la función (detección por
+  `opciones.reservadas_visibles`), para no dejar un botón que falle antes del reinicio.
+
 - **Tareas y Agenda, con su composición propia** (2026-12-13, el lenguaje del Inicio de Qillqa). En Mis tareas, la franja
   lleva el título, cuántas hay pendientes y vencidas y «Nueva tarea»; los pendientes van en una pieza en tinta que los
   reparte por plazo (cada fila filtra la lista) y prioritarias y hechas, en teselas. En la Agenda, el día de hoy va en
