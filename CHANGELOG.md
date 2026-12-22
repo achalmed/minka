@@ -6,6 +6,107 @@ estado: activo
 
 ## [Unreleased]
 
+- **La Agenda en el teléfono, con todo lo que cabe y campo por campo** (2026-12-21, noche, Edison: «lo mismo debe suceder con el
+  calendario»).
+  - `/api/agenda/telefono` entrega además el tipo con su color, la modalidad, el enlace, los avisos, quiénes van y lo por confirmar
+    puesto en el calendario, como provisional.
+  - Recibe `antes`, lo que el teléfono tenía: aplica lo que nadie cambió en Qillqa y dice en `choques` dónde ganó Qillqa
+    (`decidir`, pura). Las horas van juntas.
+  - Los avisos se cambian desde el teléfono.
+  - Cambiar una fecha de una serie la separa en su propia actividad, o la cambia en la ocurrencia si es solo el título o las notas.
+  - Borrar lo por confirmar lo descarta.
+  - Sin `antes`, una app anterior sigue como antes.
+
+- **La Agenda en el calendario del teléfono, en los dos sentidos** (2026-12-21, Edison: «que sincronice… igual los calendarios, de
+  forma automática»). `/api/agenda/telefono` (`api_agenda_telefono.py`) entrega a la app de Android lo que la cuenta ve en la Agenda,
+  desplegado por fecha y con su versión, y recibe lo que se hizo en el teléfono: crear (nace reservado, tipo «otro»), cambiar una
+  actividad suelta (409 si ya cambió en Qillqa o si es fecha de una serie: gana Qillqa) y borrar, que cancela (de una serie, solo esa
+  fecha). Lo abre solo el token de alcance «agenda» que Qillqa emite a la app. Decisión en `qillqa/docs/decisiones.md`
+  §Contactos y calendario del teléfono.
+
+- **La imagen de la agenda sale completa, con el número de oficio, y se descarga en PDF** (2026-12-21, Edison, al compartir
+  la semana en el grupo: «sale incompleto, hay letras ocultándose… quiero que salga con número de oficio… dame la opción de
+  descargar en PDF»). Cada bloque medía lo que su duración y su texto se cortaba con «…»; ahora cede la rejilla: las horas con
+  mucho que decir crecen (`calendarioMedidas.escalaElastica`), los días con reuniones a la misma hora se ensanchan y los vacíos
+  se angostan. El título, el lugar y los feriados salen enteros en el día, los tres días, la semana y el mes, que ya no
+  resume con «+n más». Bajo el lugar va el número de los documentos vinculados («Oficios N° 0280 y 0281»); si no hay uno
+  propio, el del recibido; los borradores no salen (`oficiosDeEvento.ts`). «Descargar en PDF», en el menú «⋮», da la misma
+  imagen en una sola página, sin dependencias (`pdfDeImagen.ts`).
+- **Gestión pública, por entidad** (2026-12-21, Edison: «fechas de cada ministerio, de cada organización autónoma, de
+  municipios, de gobiernos regionales… necesitamos todo completo»). El selector «Por sistema / Por entidad» cambia los ciclos
+  por un carril para cada uno de los diecinueve ministerios, los poderes del Estado y organismos autónomos, los gobiernos
+  regionales, las municipalidades y lo que obliga a toda entidad. Al tocar uno se abren sus fechas por proceso (año escolar,
+  Programa de Incentivos, Sello Municipal, predial…), con su norma y su enlace. El filtro de la lista también elige una entidad
+  y «Añadir fecha» la pone en su carril. Lo que se repite se calcula solo para cada año y dice si es estimado. En la Agenda, un
+  plazo del tipo «durante el primer trimestre» marca solo su cierre (`gestion_entidades.py`, `gestion_entidades_tabla.py`). Lo
+  que no tenía fecha oficial está en `docs/gestion-publica-fuentes.md`.
+- **Gestión pública: los ciclos del Estado, con sus fases y sus fechas** (2026-12-21, Edison: «hay fechas importantes como la
+  de proyecto de presupuesto anual, tiene sus periodos, fechas y fases; igual el ciclo de inversión de Invierte.pe… que sea
+  muy elegante su visualización, sin mandar por Telegram»). Una pantalla nueva en Tareas y Agenda (`/gestion-publica`): lo
+  próximo, una línea de doce meses con un carril por ciclo y la lista de lo que vence, por nivel de gobierno y por sistema.
+  Al tocar un ciclo se abre su recorrido, con el responsable, la norma y su enlace; desde ahí se crea la tarea. Trae siete
+  sistemas: presupuesto, inversiones, abastecimiento (SIGA), tesorería y contabilidad (SIAF), planeamiento, control y Congreso.
+  Las fechas se calculan solas para cualquier año y cada una dice si está publicada, si es el plazo de la norma o si es
+  estimada. Se corrigen, ocultan o añaden a mano. Las principales salen tenues en el calendario y en «Hoy» («⋮», «Qué se ve
+  en la Agenda»); no van en la imagen para compartir ni avisan a nadie (`gestion_publica.py`, `api_gestion_publica.py`,
+  `GestionPublica.tsx`, `LineaCiclos.tsx`, `FichaCiclo.tsx`).
+- **La agenda conoce la legislatura y el receso** (2026-12-21, Edison: «tenemos que tener en cuenta los periodos de
+  legislatura… las comisiones ya no van a estar hasta marzo… configurar incluso manualmente y que esté configurado
+  automáticamente»). Las fechas salen solas del Reglamento del Congreso (art. 44: 27 de julio a 15 de diciembre y 1 de
+  marzo a 15 de junio) para cualquier año, con la ampliación publicada (al 21 de diciembre de 2026, solo para el Pleno).
+  Fuera de ellas, las series del Pleno y de las comisiones ordinarias se omiten como en la Semana de representación: nada
+  se borra, se ven aparte, una fecha se reactiva con «Sí hay sesión» y vuelven solas en marzo. No se tocan la Comisión
+  Permanente, las comisiones investigadoras (Reglamento de la Cámara de Diputados, art. 162) ni las sesiones sueltas.
+  «Legislatura y receso», en el menú «⋮» de la Agenda, enseña los periodos, los corrige a mano y vuelve a los oficiales; el
+  calendario marca los días en que empieza y termina cada uno (`legislatura.py`, `GET` y `PUT /api/agenda/legislatura`,
+  `PUT` y `DELETE /legislatura/{clave}`, `DialogoLegislatura.tsx`).
+- **Una sesión omitida ya no se recuerda** (2026-12-21). El calendario, el ICS y la programación del día la quitaban, pero
+  su recordatorio salía igual a la campana y al chat, también en la Semana de representación. Las cuatro lecturas usan
+  ahora la misma regla (`api_agenda.reglas_ordinarias`). Y un documento que anuncia la sesión de una fecha omitida la
+  reactiva (`sesion_anunciada`).
+
+- **Lo reservado se ve de un vistazo** (2026-12-16, Edison: «un indicativo sutil en las tarjetas del calendario o la
+  agenda… para que no se nos pase»). Un candado pequeño en tinta tenue junto al título de cada actividad reservada, en el
+  mes, la semana, el día, la lista, «Hoy» y «Por confirmar»; el globo y la etiqueta accesible dicen «reservada».
+
+- **Dentro de la Semana de representación, lo externo es de la Semana; lo detectado dice con quién** (2026-12-16, Edison
+  y el diputado, por la visita del OF-0272, que salió al tema Agenda como «Visita de trabajo (OF-0272)», «Reunión o
+  evento externo», con la frase del oficio y «Revíselo y confírmelo o bórrelo»: «no poner mensajes como estos donde no
+  se dice nada de con quién es la reunión ni de qué se tratará»). Lo que un oficio o un recibido anuncia para un día de
+  la Semana (sus periodos en «semanas.v1» o la actividad de todo el día que la marca en la Agenda; el sábado no) nace
+  «Semana de representación» en vez de externo (`agenda_detectada.semana_de`, `tipo_en_su_fecha`), y va al tema de la
+  Semana. Su título dice con quién: la institución destinataria, o la entidad que nombra el cargo del destinatario si el
+  campo está vacío («Visita de trabajo: Instituto … «San Miguel» (OF-0272)»), que también es su lugar; las dos
+  invitaciones a una misma reunión se siguen uniendo (`nombre_base`). El aviso del grupo y la imagen de la tarjeta ya no
+  llevan la frase del oficio ni «Revíselo…», que son del trabajo interno (`descripcion_publica` en las `notas` de
+  «agenda.v1».evento). En «Nuevo evento», el tipo nace «Semana de representación» si la fecha elegida cae en la Semana
+  (y «Reunión en el despacho» si no), hasta que alguien lo elige a mano (`GET /api/agenda/semana?fecha=`). El asunto del
+  documento se comparte como «Tema: …», completo, en el aviso y en la imagen.
+
+- **«No confirmó, vamos igual»** (2026-12-16, Edison, por la reunión con SEDA y la SUNASS: «no confirmó pero vamos a
+  ir»). Un cuarto estado en la respuesta de cada invitado, sin medio ni día: lo decide el despacho sin su respuesta. Cuenta
+  como resuelto para que la actividad por confirmar se confirme sola (`respuestas.resumen`.decidido), nunca como «todos
+  confirmaron»; la línea de la tarjeta dice «2 sin confirmar, vamos igual».
+
+- **Sin invitados por confirmar, la actividad se confirma sola** (2026-12-16, Edison, por la visita del OF-0272: «es solo
+  un invitado, no quedan invitados por confirmar: ya debió marcar confirmar automáticamente»). Cuando la respuesta de un
+  invitado, puesta a mano o leída del recibido, completa la de todos con «Confirmó», la actividad por confirmar pasa al
+  calendario y se anuncia, como con el botón «Confirmar» (`respuestas.confirmar_si_todos`). Con uno que pide reprogramar,
+  no asistirá o no respondió, sigue esperando; lo descartado no vuelve solo.
+
+- **La Agenda, solo el calendario; la columna de al lado se recoge entera; «Hoy» abre la tarjeta** (2026-12-16, Edison,
+  sobre la semana: «el uno no está aplicando para la dos», «visualizar en modo Zen, solo ver el calendario», «cuando hago
+  clic no me abre la tarjeta, me abre el formulario» y «dice 49 pero no veo 49»). La flecha de «Por confirmar» recoge
+  la columna entera (el día de hoy en tinta incluido) y el calendario toma todo el ancho; sin lista debajo, la flecha va
+  en la tarjeta de hoy, y la columna vuelve con la flecha de la línea del zoom. «Solo el calendario» (el botón junto al
+  zoom) abre la rejilla en una ventana flotante, el vistazo de Zen del tema, sobre la página atenuada, con las fechas,
+  las vistas y el zoom en su barra; se cierra con la X, con Esc o con un clic fuera, y una tarjeta abierta desde ella va
+  encima. Las horas llenan el alto de la ventana (`llenar` de `Calendario.tsx`). Una actividad de «Hoy», en Tareas y en la tarjeta en tinta de
+  la Agenda aunque se mire otra semana, abre su tarjeta rápida y no el formulario. Las cifras de «A mano · Automáticas ·
+  Todas» cuentan lo que muestra la lista: en Mis tareas, las de su pestaña (antes sumaban las hechas de esos días a las
+  pendientes). La vista «Todas» se llama «Todas las tareas»: las actividades están en «Agenda» (`Agenda.tsx`,
+  `Tareas.tsx`, `PorConfirmar.tsx`, `modulo.ts`).
+
 - **Reemplazar una reunión por otra, desde su ficha** (2026-12-15: el foro con trabajadores municipales del sábado 19
   pasó a ser una reunión magisterial y los oficios siguieron hablando del foro). «Reemplazar por otra reunión» vuelve la
   ficha el formulario de la reunión nueva (tema, convocados, hora, lugar) con el motivo y si se avisa: nace el evento

@@ -135,3 +135,60 @@ def test_no_fusiona_lo_distinto():
              # Sin hora y de dos documentos vivos: puede ser otra actividad ese día.
              _f(4, "doc:12", "2026-10-18Tdia", "Taller (OF-4)"), _f(5, "doc:13", "2026-10-18Tdia", "Taller (OF-5)")]
     assert plan_fusion(filas) == []
+
+
+# --- La Semana y con quién (2026-12-16): «Visita de trabajo (OF-0272)» salió al grupo como reunión externa, sin decir
+# con quién ni de qué, en plena Semana de representación.
+
+from minka.agenda_detectada import (  # noqa: E402
+    con_quien, descripcion_publica, entidad_de_cargo, nombre_base, nombre_con_quien, tipo_en_su_fecha,
+)
+
+
+def test_lo_externo_dentro_de_la_semana_es_de_la_semana():
+    assert tipo_en_su_fecha("externa", "Semana de representación SR-04") == "semana_representacion"
+    assert tipo_en_su_fecha("externa", "") == "externa"   # el sábado 19, fuera del periodo
+    for tipo in ("pleno", "comision", "despacho", "semana_representacion"):
+        assert tipo_en_su_fecha(tipo, "Semana de representación") == tipo
+
+
+def test_entidad_que_nombra_el_cargo():
+    assert entidad_de_cargo("Director General del Instituto de Educación Superior Tecnológico Público «San Miguel»") == \
+        "Instituto de Educación Superior Tecnológico Público «San Miguel»"
+    assert entidad_de_cargo("Gerente General de SEDA Ayacucho") == "SEDA Ayacucho"
+    assert entidad_de_cargo("Jefe de Prensa de la Municipalidad Provincial de Huamanga") == "Municipalidad Provincial de Huamanga"
+    assert entidad_de_cargo("Presidente") == ""
+
+
+def test_con_quien_la_institucion_luego_el_cargo_luego_el_nombre():
+    assert con_quien({"destinatario_institucion": "DRTC Ayacucho", "destinatario_cargo": "Director Regional de Transportes"}) == "DRTC Ayacucho"
+    assert con_quien({"destinatario_institucion": "", "destinatario_cargo": "Alcalde de la Municipalidad Distrital de Chungui"}) == \
+        "Municipalidad Distrital de Chungui"
+    assert con_quien({"destinatario_institucion": "", "destinatario_cargo": "Presidente", "destinatario_nombre": "Juan Quispe"}) == "Juan Quispe"
+    assert con_quien({}) == ""
+
+
+def test_nombre_con_quien():
+    assert nombre_con_quien("Visita de trabajo", "IESTP «San Miguel»") == "Visita de trabajo: IESTP «San Miguel»"
+    assert nombre_con_quien("Visita de trabajo", "") == "Visita de trabajo"
+    assert nombre_con_quien("Reunión con la UGEL", "UGEL") == "Reunión con la UGEL"   # ya lo dice
+
+
+def test_dos_invitaciones_a_la_misma_reunion_con_quien_distinto():
+    assert nombre_base("Reunión de trabajo: SEDA Ayacucho (OF-0301)") == nombre_base("Reunión de trabajo: SUNASS (OF-0302)") \
+        == nombre_base("Reunión de trabajo") == "reunion de trabajo"
+    # Un título escrito por una persona queda entero.
+    assert nombre_base("Huanta: unidad ejecutora del Hospital de Huanta (PL 14754)") == "huanta: unidad ejecutora del hospital de huanta"
+    filas = [_f(1, "doc:9", "2026-10-16T10:00", "Reunión: SEDA (OF-1)"), _f(2, "doc:10", "2026-10-16T10:00", "Reunión: SUNASS (OF-2)")]
+    assert plan_fusion(filas) == [(1, [2])]
+
+
+def test_descripcion_publica_sin_lo_interno():
+    d = ("Detectado en OF-0272: «En el marco de mis funciones de representación, correspondientes a la Semana de\n"
+         "Representación, tengo el interés de realizar una visita de trabajo el jueves 17 de diciembre de 2026.»\n"
+         "Asunto: Solicitud de visita de trabajo por semana de representación\nRevíselo y confírmelo o bórrelo.")
+    assert descripcion_publica(d) == "Tema: Solicitud de visita de trabajo por semana de representación"
+    # Lo que escribió una persona, aunque diga «Asunto:», queda igual.
+    assert descripcion_publica("Asunto: lo que dije") == "Asunto: lo que dije"
+    assert descripcion_publica("Recojo de necesidades de la provincia de La Mar.") == "Recojo de necesidades de la provincia de La Mar."
+    assert descripcion_publica("") == ""

@@ -2,7 +2,7 @@
 
 Necesita la identidad. Aprovecha el directorio («personas.v1»: los participantes de fuera del equipo), la lectura de lo
 pegado («pegado.v1»), los feriados («calendario.v1»), los nombres de lo vinculado («etiquetas.v1») y las
-Semanas de representación («semanas.v1»: en ellas no hay sesión ordinaria). Sus tareas de
+Semanas de representación («semanas.v1»: en ellas no hay sesión ordinaria, como en el receso: legislatura.py). Sus tareas de
 fondo: los recordatorios de plazo y la programación del día. Lo que cuenta y avisa sale por su bandeja de salida
 (servicios/minka_eventos.py); quien lo escucha (Qillqa: reglas y campana) lo recibe del bus.
 """
@@ -13,6 +13,8 @@ from tiqsi.bandeja_sql import BandejaSQL
 
 from minka import api_agenda as agenda
 from minka import api_agenda_cambios as agenda_cambios
+from minka import api_agenda_telefono as agenda_telefono
+from minka import api_gestion_publica as gestion_publica
 from minka import api_tareas as tareas
 from minka.modelos import BANDEJA
 from minka import contrato as minka_contrato
@@ -43,7 +45,7 @@ async def _programacion(_anfitrion) -> None:
 
 MANIFIESTO = Manifiesto(
     id="tareas", nombre="Tareas y Agenda", version=VERSION, contrato="^0.1",
-    routers=[tareas.router, agenda.router, agenda_cambios.router, agenda.router_ics], prefijos=("/api/tareas", "/api/agenda"),
+    routers=[tareas.router, agenda.router, agenda_cambios.router, agenda_telefono.router, gestion_publica.router, agenda.router_ics], prefijos=("/api/tareas", "/api/agenda"),
     necesita=("identidad.v1",), aprovecha=("personas.v1", "pegado.v1", "calendario.v1", "etiquetas.v1", "avisos.v1", "semanas.v1",
                                               "documentos.v1", "recibidos.v1", "catalogos.v1",
                                               # Gobernar desde la ficha de la actividad lo que salió al grupo de

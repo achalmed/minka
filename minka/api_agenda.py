@@ -34,6 +34,7 @@ from tiqsi.puertos import Usuario, usuario_actual
 from minka.modelos import AgendaToken, AjusteMinka, EventoAgenda, EventoParticipante, Tarea
 from minka import acciones
 from minka import agenda_reglas as ar
+from minka import legislatura as leg
 from minka import ocurrencias as oc
 from minka import agenda_detectada
 from minka.config import config
@@ -123,6 +124,15 @@ class OrdinariasEntrada(BaseModel):
     omitir: bool
 
 
+class PeriodoEntrada(BaseModel):
+    """Una legislatura puesta a mano (AAAA-MM-DD). `comisiones`: también sesionan en los días ampliados."""
+    desde: str
+    hasta: str
+    ampliada_hasta: str | None = None
+    comisiones: bool = False
+    nota: str = Field(default="", max_length=leg.LARGO_NOTA)
+
+
 class EnSemanaEntrada(BaseModel):
     fecha: str  # AAAA-MM-DD de la ocurrencia
     activa: bool  # True = reactivarla (hay sesión); False = omitirla otra vez
@@ -186,6 +196,44 @@ async def _guardar_ajuste_sr(sesion: AsyncSession, valor: dict) -> None:
         fila.valor = valor
 
 
+# --- ni en el receso parlamentario (2026-12-21, legislatura.py) --------------------------------------------------------
+
+
+async def _ajuste_legislatura(sesion: AsyncSession) -> dict:
+    fila = await sesion.get(AjusteMinka, leg.CLAVE_AJUSTE)
+    return leg.limpiar_ajuste(fila.valor if fila else None)
+
+
+async def _guardar_ajuste_legislatura(sesion: AsyncSession, ajuste: dict) -> None:
+    valor = {"omitir": ajuste["omitir"], "periodos": {c: p.datos() for c, p in ajuste["periodos"].items()}}
+    fila = await sesion.get(AjusteMinka, leg.CLAVE_AJUSTE)
+    if fila is None:
+        sesion.add(AjusteMinka(clave=leg.CLAVE_AJUSTE, valor=valor))
+    else:
+        fila.valor = valor
+
+
+async def reglas_ordinarias(sesion: AsyncSession, eventos: list[EventoAgenda], desde: datetime, hasta: datetime) -> leg.Reglas:
+    """Las reglas que omiten una sesión ordinaria en la ventana (Semana de representación y receso), leídas una vez. Las
+    usan el calendario, el ICS, los recordatorios y lo que aplica un documento. Sin ordinarias entre `eventos`, vacías."""
+    if not any(ar.es_ordinaria(e.tipo, e.recurrencia, e.titulo) for e in eventos):
+        return leg.Reglas()
+    tz = svc.zona()
+    legislatura = await _ajuste_legislatura(sesion)
+    return leg.Reglas(await _dias_sr(sesion, desde, hasta), await _ajuste_sr(sesion), legislatura["omitir"],
+                      leg.periodos(desde.astimezone(tz).date(), hasta.astimezone(tz).date(), legislatura))
+
+
+async def sesion_anunciada(sesion: AsyncSession, e: EventoAgenda, fecha: str) -> bool:
+    """Un documento anuncia la sesión de esa fecha: si una regla la omitía, se reactiva (hay sesión). ¿La reactivó? Sin commit."""
+    ini = datetime.combine(date.fromisoformat(fecha), time(0), svc.zona())
+    reglas_ = await reglas_ordinarias(sesion, [e], ini, ini + timedelta(days=1))
+    if not reglas_.de(e.id, e.tipo, e.recurrencia, fecha, e.titulo).omitir:
+        return False
+    await _guardar_ajuste_sr(sesion, {**reglas_.ajuste_sr, "reactivadas": sorted({*reglas_.ajuste_sr["reactivadas"], f"{e.id}:{fecha}"})})
+    return True
+
+
 # --- ver las reservadas sin publicarlas: el interruptor de la entidad (2026-12-14) -------------------------------------
 
 CLAVE_RESERVADAS_VISIBLES = "agenda_reservadas_visibles"
@@ -212,11 +260,14 @@ async def _dias_sr(sesion: AsyncSession, desde: datetime, hasta: datetime) -> di
     («semanas.v1», con su código) y los eventos «Semana de representación» de la Agenda (confirmados)."""
     tz = svc.zona()
     semanas: list[dict] = []
-    sem = opcional("semanas.v1")
-    if sem is not None and "periodos" in dir(sem):
-        for s in await sem.periodos(desde.astimezone(tz).date().isoformat(), hasta.astimezone(tz).date().isoformat()):
-            semanas.append({"inicio": s.get("inicio"), "fin": s.get("fin"),
-                            "rotulo": f"Semana de representación {s.get('codigo') or ''}".strip()})
+    try:
+        sem = opcional("semanas.v1")
+        if sem is not None and "periodos" in dir(sem):
+            for s in await sem.periodos(desde.astimezone(tz).date().isoformat(), hasta.astimezone(tz).date().isoformat()):
+                semanas.append({"inicio": s.get("inicio"), "fin": s.get("fin"),
+                                "rotulo": f"Semana de representación {s.get('codigo') or ''}".strip()})
+    except Exception:   # la Semana no responde: queda lo de la Agenda (de aquí dependen también los recordatorios)
+        log.warning("Sin «semanas.v1» al buscar las Semanas de la ventana.", exc_info=True)
     propias = await _eventos_en(sesion, desde, hasta, EventoAgenda.tipo == "semana_representacion")
     for e in propias:
         if e.estado in ar.INACTIVOS:
@@ -229,8 +280,8 @@ async def _dias_sr(sesion: AsyncSession, desde: datetime, hasta: datetime) -> di
 
 async def _expandir(sesion: AsyncSession, eventos: list[EventoAgenda], desde: datetime, hasta: datetime,
                     omitidas: list[dict] | None = None) -> tuple[list[dict], list[dict]]:
-    """(ocurrencias serializadas, choques). Una sesión ordinaria en un día de la Semana de representación no va:
-    si se pasa `omitidas`, se deja allí (con `semana`), para mostrarla aparte y poder reactivarla."""
+    """(ocurrencias serializadas, choques). Una sesión ordinaria en la Semana de representación o en el receso no va: si se
+    pasa `omitidas`, se deja allí (`semana`: por qué; `motivo`: «semana» o «receso»), para mostrarla aparte y reactivarla."""
     datos = await svc.serializar_eventos(sesion, eventos)
     tz = svc.zona()
     # Lo de cada ocurrencia de una serie (2026-11-11, ocurrencias.py): sin el ordinal, el responsable ni la agenda de su
@@ -238,22 +289,21 @@ async def _expandir(sesion: AsyncSession, eventos: list[EventoAgenda], desde: da
     propios = {r for e in eventos for d in (getattr(e, "ocurrencias", None) or {}).values()
                if isinstance(d, dict) and (r := d.get("responsable_id"))}
     nombres_propios = await svc.nombres_usuarios(sesion, propios) if propios else {}
-    hay_ordinarias = any(ar.es_ordinaria(e.tipo, e.recurrencia, e.titulo) for e in eventos)
-    dias = await _dias_sr(sesion, desde, hasta) if hay_ordinarias else {}
-    ajuste = await _ajuste_sr(sesion) if dias else ar.ajuste_sr(None)
+    ordinarias = await reglas_ordinarias(sesion, eventos, desde, hasta)
     ocs: list[dict] = []
     for e in eventos:
         for i, f in _ocurrencias(e, desde, hasta):
             fecha = i.astimezone(tz).date().isoformat()
-            semana, omitir = ar.en_semana(e.id, e.tipo, e.recurrencia, fecha, dias, ajuste, e.titulo)
-            if omitir:
+            omision = ordinarias.de(e.id, e.tipo, e.recurrencia, fecha, e.titulo)
+            if omision.omitir:
                 if omitidas is not None:
                     omitidas.append({**datos[e.id], "clave": f"{e.id}:{fecha}", "ocurrencia": fecha,
                                      "inicio": i.astimezone(tz).isoformat(), "fin": f.astimezone(tz).isoformat() if f else None,
-                                     "serie_inicio": datos[e.id]["inicio"], "semana": semana, "choque": False})
+                                     "serie_inicio": datos[e.id]["inicio"], "semana": omision.rotulo, "motivo": omision.motivo,
+                                     "choque": False})
                 continue
             ocs.append({
-                **({"semana": semana} if semana else {}),
+                **({"semana": omision.rotulo, "motivo": omision.motivo} if omision.motivo else {}),
                 **ocurrencia_de(e, datos[e.id], fecha, nombres_propios),
                 "clave": f"{e.id}:{fecha}",
                 "ocurrencia": fecha,
@@ -321,6 +371,7 @@ async def opciones(usuario: Usuario = Depends(usuario_actual), sesion: AsyncSess
         "yo": usuario.id,
         "puede_escribir": usuario.rol != "invitado",
         "reservadas_visibles": await _reservadas_visibles(sesion),
+        "legislatura": (await _legislatura(sesion))["hoy"],
     }
 
 
@@ -368,10 +419,11 @@ async def listar(
     if copias is not None:
         for o in (*ocs, *propuestas):
             o["copias_telegram"] = copias.get(o.get("id"), [])
-    # Las ordinarias que no van por la Semana de representación, aparte (se ven y se reactivan), y si la regla rige.
+    # Las ordinarias que no van por la Semana de representación o por el receso, aparte (se ven y se reactivan), y si la regla rige.
     return {"desde": ini.isoformat(), "hasta": fin.isoformat(), "eventos": ocs, "choques": cruces,
             "propuestas": propuestas, "por_confirmar": await _cuantos_por_confirmar(sesion), "omitidas": omitidas,
-            "ordinarias_en_sr": {"omitir": (await _ajuste_sr(sesion))["omitir"]}}
+            "ordinarias_en_sr": {"omitir": (await _ajuste_sr(sesion))["omitir"]},
+            "ordinarias_en_receso": {"omitir": (await _ajuste_legislatura(sesion))["omitir"]}}
 
 
 @router.put("/ordinarias-en-sr")
@@ -383,6 +435,64 @@ async def ordinarias_en_sr(datos: OrdinariasEntrada, usuario: Usuario = Depends(
     await _guardar_ajuste_sr(sesion, {**ajuste, "omitir": datos.omitir})
     await sesion.commit()
     return {"omitir": datos.omitir}
+
+
+# Los periodos que se ofrecen para revisar: el de ahora (o el que acaba de terminar) y los tres siguientes.
+PERIODOS_A_LA_VISTA = 4
+
+
+async def _legislatura(sesion: AsyncSession) -> dict:
+    ajuste = await _ajuste_legislatura(sesion)
+    hoy = reglas.ahora_utc().astimezone(svc.zona()).date()
+    lista = leg.periodos(hoy, hoy + timedelta(days=730), ajuste)
+    actual = max((i for i, p in enumerate(lista) if p.desde <= hoy), default=0)
+    return {"hoy": leg.estado(hoy, lista), "omitir": ajuste["omitir"],
+            "periodos": [p.datos() for p in lista[actual:actual + PERIODOS_A_LA_VISTA]]}
+
+
+@router.get("/legislatura")
+async def legislatura(_: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """Cómo está el Congreso hoy, si se omiten las ordinarias en el receso y los periodos (el actual y los siguientes)."""
+    return await _legislatura(sesion)
+
+
+@router.put("/legislatura")
+async def omitir_en_receso(datos: OrdinariasEntrada, usuario: Usuario = Depends(usuario_actual),
+                           sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """Prende o apaga la regla «sin sesiones ordinarias en el receso» (para todo el despacho)."""
+    _puede_escribir(usuario)
+    await _guardar_ajuste_legislatura(sesion, {**await _ajuste_legislatura(sesion), "omitir": datos.omitir})
+    await sesion.commit()
+    return await _legislatura(sesion)
+
+
+@router.put("/legislatura/{clave}")
+async def ajustar_periodo(clave: str, datos: PeriodoEntrada, usuario: Usuario = Depends(usuario_actual),
+                          sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """Corrige a mano las fechas de una legislatura o su ampliación; manda sobre las del Reglamento."""
+    _puede_escribir(usuario)
+    ajuste = await _ajuste_legislatura(sesion)
+    try:
+        p = leg.con_ajuste(clave, datos.model_dump())
+    except ValueError as x:
+        raise HTTPException(422, str(x)) from None
+    otro = leg.se_solapa(p, leg.periodos(p.desde, p.fin, ajuste))
+    if otro is not None:
+        raise HTTPException(422, f"Esas fechas se cruzan con la {otro.nombre[0].lower()}{otro.nombre[1:]}.")
+    await _guardar_ajuste_legislatura(sesion, {**ajuste, "periodos": {**ajuste["periodos"], clave: p}})
+    await sesion.commit()
+    return await _legislatura(sesion)
+
+
+@router.delete("/legislatura/{clave}")
+async def restaurar_periodo(clave: str, usuario: Usuario = Depends(usuario_actual),
+                            sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """Quita lo puesto a mano: vuelven las fechas del Reglamento y la ampliación publicada."""
+    _puede_escribir(usuario)
+    ajuste = await _ajuste_legislatura(sesion)
+    await _guardar_ajuste_legislatura(sesion, {**ajuste, "periodos": {c: p for c, p in ajuste["periodos"].items() if c != clave}})
+    await sesion.commit()
+    return await _legislatura(sesion)
 
 
 class ReservadasVisiblesEntrada(BaseModel):
@@ -410,13 +520,13 @@ async def poner_reservadas_visibles(datos: ReservadasVisiblesEntrada, usuario: U
 @router.post("/eventos/{eid}/en-sr")
 async def en_sr(eid: int, datos: EnSemanaEntrada, usuario: Usuario = Depends(usuario_actual),
                 sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
-    """Una ordinaria en la Semana de representación que SÍ se realiza (`activa`), o que vuelve a omitirse."""
+    """Una ordinaria en la Semana de representación o en el receso que SÍ se realiza (`activa`), o que vuelve a omitirse."""
     _puede_escribir(usuario)
     e = await sesion.get(EventoAgenda, eid)
     if e is None:
         raise HTTPException(404, "El evento no existe.")
     if not ar.es_ordinaria(e.tipo, e.recurrencia, e.titulo):
-        raise HTTPException(422, "Solo una sesión ordinaria (una serie del Pleno o de una comisión) se omite en la Semana.")
+        raise HTTPException(422, "Solo una sesión ordinaria (una serie del Pleno o de una comisión) se omite.")
     try:
         fecha = date.fromisoformat(datos.fecha[:10]).isoformat()
     except ValueError:
@@ -473,8 +583,10 @@ async def poner_en_calendario(datos: EnCalendarioEntrada, usuario: Usuario = Dep
 
 
 @router.get("/feriados")
-async def feriados(desde: str, hasta: str, _: Usuario = Depends(usuario_actual)) -> list[dict]:
-    """Feriados, días no laborables y fechas cívicas del Perú en [desde, hasta] («calendario.v1»; sin él, ninguno)."""
+async def feriados(desde: str, hasta: str, _: Usuario = Depends(usuario_actual),
+                   sesion: AsyncSession = Depends(obtener_sesion_minka)) -> list[dict]:
+    """Feriados, días no laborables y fechas cívicas del Perú en [desde, hasta] («calendario.v1»; sin él, ninguno) y, como
+    fechas cívicas, los días en que empieza o termina una legislatura (legislatura.py)."""
     fer = opcional("calendario.v1")
     try:
         d, h = date.fromisoformat(desde[:10]), date.fromisoformat(hasta[:10])
@@ -482,7 +594,20 @@ async def feriados(desde: str, hasta: str, _: Usuario = Depends(usuario_actual))
         raise HTTPException(422, "Fechas: AAAA-MM-DD.") from None
     if h < d or (h - d).days > 400:
         raise HTTPException(422, "La ventana debe ser de 1 a 400 días.")
-    return fer.entre(d, h) if fer is not None else []
+    hitos = leg.hitos(d, h, leg.periodos(d, h, await _ajuste_legislatura(sesion)))
+    return sorted([*(fer.entre(d, h) if fer is not None else []), *hitos], key=lambda f: (f["fecha"], f["tipo"] == "civica"))
+
+
+@router.get("/semana")
+async def semana(fecha: str, _: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
+    """¿Cae `fecha` (AAAA-MM-DD) en una Semana de representación? {semana: su rótulo, o ''}. Lo usa la ficha de una
+    actividad nueva para ponerla de ese tipo (2026-12-16, Edison: «cuando estamos en semana de representación, en el tipo
+    poner predeterminada la semana de representación»)."""
+    try:
+        dia = date.fromisoformat(fecha[:10])
+    except ValueError:
+        raise HTTPException(422, "Fecha: AAAA-MM-DD.") from None
+    return {"semana": await agenda_detectada.semana_de(sesion, dia)}
 
 
 @router.get("/hoy")
@@ -849,7 +974,8 @@ class RespuestaEntrada(BaseModel):
 async def responder(eid: int, datos: RespuestaEntrada, usuario: Usuario = Depends(usuario_actual),
                     sesion: AsyncSession = Depends(obtener_sesion_minka)) -> dict:
     """La respuesta de UN invitado, a mano (2026-12-15, Edison: «confirmar por invitado, no en general»): confirmó, pide
-    reprogramar o no asistirá, y por qué medio. Solo eso: la actividad no cambia de estado ni de fecha ni avisa a nadie."""
+    reprogramar o no asistirá, y por qué medio. La actividad no cambia de fecha; si estaba por confirmar y con esta ya
+    confirmaron todos, se confirma (`respuestas.confirmar_si_todos`, 2026-12-16)."""
     from minka import respuestas as rs
 
     with acciones.como_http():
@@ -872,6 +998,8 @@ async def responder(eid: int, datos: RespuestaEntrada, usuario: Usuario = Depend
                         + (f"{rs.ESTADOS[r['estado']].lower()} ({rs.MEDIOS[r['medio']]})" if r else "sin respuesta"))
         e.actualizado_por = usuario.id
         await sesion.commit()
+        # Ya no queda ningún invitado por confirmar: la actividad se confirma sola (2026-12-16).
+        await rs.confirmar_si_todos(sesion, e, usuario.id)
     await sesion.refresh(e)
     return (await svc.serializar_eventos(sesion, [e]))[e.id]
 
@@ -1147,11 +1275,8 @@ async def _ics(sesion: AsyncSession, u: Usuario, solo_mias: bool, con_tareas: bo
         ids = select(EventoParticipante.evento_id).where(EventoParticipante.usuario_id == u.id)
         consulta = consulta.where(or_(EventoAgenda.id.in_(ids), EventoAgenda.responsable_id == u.id))
     eventos = (await sesion.execute(consulta.order_by(EventoAgenda.inicio).limit(3000))).scalars().all()
-    # Lo omitido por la Semana de representación sale también del calendario externo (una fecha más que no se realiza).
-    dias, ajuste = {}, ar.ajuste_sr(None)
-    if any(ar.es_ordinaria(e.tipo, e.recurrencia, e.titulo) for e in eventos):
-        dias = await _dias_sr(sesion, ahora - timedelta(days=120), ahora + VENTANA_MAXIMA)
-        ajuste = await _ajuste_sr(sesion) if dias else ajuste
+    # Lo omitido por la Semana de representación o el receso sale también del calendario externo (una fecha más que no va).
+    ordinarias = await reglas_ordinarias(sesion, eventos, ahora - timedelta(days=120), ahora + VENTANA_MAXIMA)
 
     def inactivas(e: EventoAgenda) -> set[str]:
         """Las fechas de la serie que no se realizan por su estado (2026-11-24): salen también del calendario externo."""
@@ -1169,12 +1294,10 @@ async def _ics(sesion: AsyncSession, u: Usuario, solo_mias: bool, con_tareas: bo
         return "confirmado" if e.recurrencia and e.estado in ar.INACTIVOS and oc.tiene_estados(e.ocurrencias) else e.estado
 
     def excepciones(e: EventoAgenda) -> list[str]:
-        r = ar.limpiar_recurrencia(e.recurrencia) if dias and e.recurrencia else None
-        if r is None:
+        if not ar.es_ordinaria(e.tipo, e.recurrencia, e.titulo):
             return e.excepciones
-        semana = set(r["dias"] or [e.inicio.astimezone(tz).weekday()])   # solo los días en que la serie se repite
-        omitidas = [f for f in dias if date.fromisoformat(f).weekday() in semana
-                    and ar.en_semana(e.id, e.tipo, e.recurrencia, f, dias, ajuste, e.titulo)[1]]
+        fechas = (i.astimezone(tz).date().isoformat() for i, _f in _ocurrencias(e, ahora - timedelta(days=120), ahora + VENTANA_MAXIMA))
+        omitidas = [f for f in fechas if ordinarias.de(e.id, e.tipo, e.recurrencia, f, e.titulo).omitir]
         return sorted(set(e.excepciones or []) | set(omitidas))
 
     filas = [

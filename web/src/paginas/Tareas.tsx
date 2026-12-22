@@ -85,7 +85,7 @@ import { CUADRANTES, ESTADOS_TAREA, type EventoAgenda, type Tarea } from '../com
 
 type Vista = 'mias' | 'hoy' | 'tablero' | 'matriz' | 'todas' | 'hechas'
 // El nombre de cada opción, igual que en el menú: así el marco no lo repite junto a «Tareas y Agenda» (2026-11-24).
-const TITULO: Record<Vista, string> = { mias: 'Mis tareas', hoy: 'Hoy', tablero: 'Tablero', matriz: 'Matriz', todas: 'Todas', hechas: 'Hechas' }
+const TITULO: Record<Vista, string> = { mias: 'Mis tareas', hoy: 'Hoy', tablero: 'Tablero', matriz: 'Matriz', todas: 'Todas las tareas', hechas: 'Hechas' }
 
 /** «Todas»: los grupos por plazo de la casa y, al final, lo cerrado. */
 function grupos(tareas: Tarea[]): { clave: string; titulo: string; tareas: Tarea[] }[] {
@@ -210,6 +210,10 @@ export default function Tareas() {
   const [abierta, setAbierta] = useState<number | null>(null)
   const [nueva, setNueva] = useState<Partial<BorradorTarea> | null>(null)
   const [evento, setEvento] = useState<{ id: number; ocurrencia?: string | null } | null>(null)
+  // «Hoy» abre la TARJETA de la actividad, como la Agenda (2026-12-16, Edison: «me abre el formulario; debe abrir la
+  // tarjeta»); el formulario, desde ella. Las del día las da el panel al leerlo.
+  const [eventosHoy, setEventosHoy] = useState<EventoAgenda[]>([])
+  const [tarjetaHoy, setTarjetaHoy] = useState<string | null>(null)
   const [plantilla, setPlantilla] = useState(false)
   const [importar, setImportar] = useState(false)
   // Entrada doble del alta: la elección anclada al botón y el pegado del prompt.
@@ -333,7 +337,14 @@ export default function Tareas() {
     try { localStorage.setItem(CLAVE_DIAS, v) } catch { /* sin almacenamiento: queda en la dirección */ }
     irDias({ dias: v })
   }
-  const cuentaProcedencias = useMemo(() => contarProcedencias(delRango.filter((t) => t.estado !== 'cancelada')), [delRango])
+  // Cada cifra cuenta lo que la lista enseña al elegirla (2026-12-16, Edison: «dice 49 pero no veo 49»: en Mis tareas
+  // sumaba las hechas de la semana a las pendientes). Mis tareas: las de su pestaña (pendientes, prioritarias o hechas);
+  // la Matriz: las abiertas; el Tablero y Todas: todas menos las canceladas.
+  const cuentaProcedencias = useMemo(() => {
+    const ver = (l: Tarea[]) => (vista === 'mias' ? l.filter((t) => (mis === 'hechas' ? t.estado === 'hecha' : !estaCerrada(t) && (mis !== 'prioritarias' || esPrioritaria(t))))
+      : vista === 'matriz' ? l.filter((t) => !estaCerrada(t)) : l.filter((t) => t.estado !== 'cancelada'))
+    return contarProcedencias(ver(delRango))
+  }, [delRango, vista, mis])
   const visibles = useMemo(() => (conProcedencia ? filtrarProcedencia(delRango, procedencia) : delRango), [delRango, procedencia, conProcedencia])
   // En Mis tareas, las de la pestaña que se mira.
   const enOtrosDias = useMemo(() => {
@@ -563,8 +574,8 @@ export default function Tareas() {
 
         {vista === 'hoy' ? (
           <>
-            <PanelHoy alAbrirTarea={(t) => setAbierta(t.id)} alAbrirEvento={(e: EventoAgenda) => setEvento({ id: e.id, ocurrencia: e.ocurrencia })}
-              alLeer={(h) => setDelDia({ eventos: h.eventos.length, tareas: h.tareas.length, vencidas: h.tareas.filter((t) => t.vencida).length })} />
+            <PanelHoy alAbrirTarea={(t) => setAbierta(t.id)} alAbrirEvento={(e: EventoAgenda) => setTarjetaHoy(claveDe(e))}
+              alLeer={(h) => { setEventosHoy(h.eventos); setDelDia({ eventos: h.eventos.length, tareas: h.tareas.length, vencidas: h.tareas.filter((t) => t.vencida).length }) }} />
           </>
         ) : (
           <>
@@ -677,6 +688,8 @@ export default function Tareas() {
         alFormulario={(t) => { setTarjeta(null); setAbierta(t.id) }} />
       <TarjetaEvento eventos={solicitudesVistas ?? []} clave={solicitud} alCerrar={() => setSolicitud(null)} alIr={setSolicitud} soloLectura={soloLectura}
         alFormulario={(e) => { setSolicitud(null); setEvento({ id: e.id }) }} />
+      <TarjetaEvento eventos={eventosHoy} clave={tarjetaHoy} alCerrar={() => setTarjetaHoy(null)} alIr={setTarjetaHoy} soloLectura={soloLectura}
+        alFormulario={(e) => { setTarjetaHoy(null); setEvento({ id: e.id, ocurrencia: e.ocurrencia }) }} />
       <DialogoTarea abierto={abierta !== null} tareaId={abierta} alCerrar={() => setAbierta(null)} />
       <DialogoTarea abierto={nueva !== null} inicial={nueva ?? undefined} alCerrar={() => setNueva(null)} />
       <ElegirEntrada

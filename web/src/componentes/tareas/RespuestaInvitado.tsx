@@ -1,5 +1,5 @@
 /** Anotar lo que respondió un invitado (2026-12-15): confirmó, pide reprogramar o no asistirá, por qué medio, el día y una
- *  nota. Se abre desde su fila en la tarjeta de la actividad; quitarla la deja «sin respuesta». */
+ *  nota; o que no confirmó y se va igual (2026-12-16), que no lleva medio ni día. Se abre desde su fila en la tarjeta de la actividad; quitarla la deja «sin respuesta». */
 import { useEffect, useState } from 'react'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
@@ -51,7 +51,7 @@ export default function RespuestaInvitado({ evento, destino, nombre, respuesta, 
   const guardar = async (quitar = false) => {
     setOcupado(true)
     try {
-      await ponerRespuesta(evento, destino, quitar ? { estado: null, medio: '', fecha: '', nota: '' } : { estado, medio, fecha, nota })
+      await ponerRespuesta(evento, destino, quitar ? { estado: null, medio: '', fecha: '', nota: '' } : estado === 'va_igual' ? { estado, medio: 'otro', fecha: hoy(), nota } : { estado, medio, fecha, nota })
       avisoBreve(quitar ? 'Quedó sin respuesta.' : 'Respuesta anotada.')
       setAncla(null)
       avisarCambio()
@@ -73,7 +73,7 @@ export default function RespuestaInvitado({ evento, destino, nombre, respuesta, 
         onPointerDown={(ev) => ev.stopPropagation()}>
         <Box role="dialog" aria-label={`Respuesta de ${nombre}`} sx={{ p: 1.5, display: 'grid', gap: 1.25 }}>
           <Box sx={{ fontSize: 13, fontWeight: 600, color: 'text.primary', overflowWrap: 'anywhere' }}>{nombre}</Box>
-          {/* Una lista, no pastillas: tres opciones, cada una con su punto en su tono. */}
+          {/* Una lista, no pastillas: cuatro opciones, cada una con su punto en su tono. */}
           <Box role="radiogroup" aria-label="Qué respondió" sx={{ display: 'grid', border: '1px solid', borderColor: 'divider', borderRadius: 2, overflow: 'hidden' }}>
             {ESTADOS_RESPUESTA.map((x, n) => {
               const elegido = estado === x.clave
@@ -87,14 +87,14 @@ export default function RespuestaInvitado({ evento, destino, nombre, respuesta, 
               )
             })}
           </Box>
-          <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1 }}>
+          {estado !== 'va_igual' && <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1 }}>
             <TextField select size="small" label="Por" value={medio} onChange={(ev) => setMedio(ev.target.value)}>
               {MEDIOS_RESPUESTA.map((m) => <MenuItem key={m.clave} value={m.clave}>{m.texto}</MenuItem>)}
             </TextField>
             <TextField size="small" type="date" label="El día" value={fecha} onChange={(ev) => setFecha(ev.target.value)} InputLabelProps={{ shrink: true }} />
-          </Box>
+          </Box>}
           <TextField size="small" label="Nota (opcional)" value={nota} onChange={(ev) => setNota(ev.target.value)} inputProps={{ maxLength: 300 }}
-            placeholder={estado === 'reprograma' ? 'Qué fecha propone' : estado === 'cancela' ? 'Por qué, o quién va en su lugar' : 'Quién asistirá'} />
+            placeholder={estado === 'reprograma' ? 'Qué fecha propone' : estado === 'cancela' ? 'Por qué, o quién va en su lugar' : estado === 'va_igual' ? 'Por qué vamos sin su confirmación' : 'Quién asistirá'} />
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
             {respuesta && <Button size="small" color="inherit" disabled={ocupado} onClick={() => void guardar(true)} sx={{ color: 'text.secondary' }}>Quitar</Button>}
             <Box sx={{ flex: 1 }} />

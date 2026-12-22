@@ -17,6 +17,7 @@ import Alert from '@mui/material/Alert'
 import Skeleton from '@mui/material/Skeleton'
 import EventNoteOutlinedIcon from '@mui/icons-material/EventNoteOutlined'
 import ChecklistOutlinedIcon from '@mui/icons-material/ChecklistOutlined'
+import AccountBalanceOutlinedIcon from '@mui/icons-material/AccountBalanceOutlined'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
 import { api, PALETA, FICHA } from '@qillqa/tiqsi'
 import { useAlCambiar } from './datos'
@@ -26,6 +27,8 @@ import FilaTarea, { CirculoHecha, useHecha } from './FilaTarea'
 import MarcaCruce, { LineaAtencion } from './MarcaCruce'
 import { tituloAgenda } from './rotuloAgenda'
 import { LineaAhora, TarjetaActividad, useMinutoActual } from './Calendario'
+import { cuantoFalta, masDias, rutaDeFecha, RUTA_GESTION, textoMarca, type MarcaGestion } from './gestionPublica'
+import { MarcaReservada } from './InterruptorReserva'
 import { dondeVaAhora } from './lineaAhora'
 import { COLOR_TIPO, puedeEscribir, type Choque, type EventoAgenda, type Tarea } from './tipos'
 
@@ -82,6 +85,14 @@ export default function PanelHoy({ compacto, alAbrirTarea, alAbrirEvento, alLeer
   useEffect(leer, [leer])
   useAlCambiar(leer)
 
+  // Lo que vence en la gestión pública en las tres semanas que siguen (2026-12-21): solo en la vista «Hoy», no en el Inicio.
+  const [gestion, setGestion] = useState<MarcaGestion[]>([])
+  const dia = hoy?.fecha
+  useEffect(() => {
+    if (compacto || !dia) return
+    api<MarcaGestion[]>(`/api/agenda/gestion-publica/fechas?desde=${dia}&hasta=${masDias(dia, 21)}`).then(setGestion).catch(() => setGestion([]))
+  }, [compacto, dia])
+
   if (error && !hoy) return compacto ? null : <Alert severity="error">{error}</Alert>
   const abrirT = alAbrirTarea ?? ((t: Tarea) => navegar(`/tareas?abrir=${t.id}`))
   // 2026-10-19 (Edison): tocar un evento de hoy abre el DÍA del calendario, no el formulario del evento.
@@ -92,6 +103,7 @@ export default function PanelHoy({ compacto, alAbrirTarea, alAbrirEvento, alLeer
 
   return (
     <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', md: '2fr 3fr' } }}>
+      <Box sx={{ display: 'grid', gap: 1.5, alignContent: 'start', minWidth: 0 }}>
       <Box sx={{ ...FICHA, overflow: 'hidden', alignSelf: 'start', pb: 0.75 }}>
         <Encabezado icono={<EventNoteOutlinedIcon fontSize="small" />} texto={hoy ? `Agenda de hoy · ${tituloDia(desdeIso(hoy.fecha))}` : 'Agenda de hoy'} n={hoy?.eventos.length ?? 0} ruta="/agenda?vista=dia" />
         {!hoy && <Box sx={{ p: 2 }}><Skeleton /><Skeleton width="60%" /></Box>}
@@ -125,6 +137,18 @@ export default function PanelHoy({ compacto, alAbrirTarea, alAbrirEvento, alLeer
             })()}
           </Box>
         )}
+      </Box>
+      {gestion.length > 0 && hoy && (
+        <Box sx={{ ...FICHA, overflow: 'hidden', pb: 0.75 }}>
+          <Encabezado icono={<AccountBalanceOutlinedIcon fontSize="small" />} texto="Gestión pública" n={gestion.length} ruta={RUTA_GESTION} />
+          {gestion.slice(0, 5).map((m) => (
+            <ButtonBase key={`${m.clave}:${m.marca}`} onClick={() => navegar(rutaDeFecha(m))} sx={{ width: '100%', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', columnGap: 1.5, alignItems: 'baseline', textAlign: 'left', px: 2, py: 0.75, '&:hover': { bgcolor: 'action.hover' }, '@media (pointer: coarse)': { minHeight: 44 } }}>
+              <Typography component="span" sx={{ fontSize: 14, lineHeight: 1.4 }}>{textoMarca(m)}</Typography>
+              <Typography component="span" sx={{ fontSize: 13, color: 'text.secondary', whiteSpace: 'nowrap' }}>{cuantoFalta(hoy.fecha, m.fecha)}</Typography>
+            </ButtonBase>
+          ))}
+        </Box>
+      )}
       </Box>
       <Box sx={{ ...FICHA, overflow: 'hidden', alignSelf: 'start', pb: 0.75 }}>
         <Encabezado icono={<ChecklistOutlinedIcon fontSize="small" />} texto={vencidas ? `Mis tareas de hoy · ${vencidas} ${vencidas === 1 ? 'vencida' : 'vencidas'}` : 'Mis tareas de hoy'} n={hoy?.tareas.length ?? 0} />
@@ -223,9 +247,9 @@ function Lateral({ hoy, max, abrirT, abrirE }: { hoy: Hoy | null; max: number; a
         {hoy?.eventos.slice(0, max).map((e) => (
           <FilaLateral key={e.clave ?? e.id} alPulsar={() => abrirE(e)}
             columna={e.todo_el_dia ? 'Día' : horaDe(e.inicio)} color={COLOR_TIPO[e.tipo]}
-            marca={e.choque ? <MarcaCruce forma="punto" /> : undefined}
+            marca={e.choque || e.privado ? <>{e.privado && <MarcaReservada tamano={12} />}{e.choque && <MarcaCruce forma="punto" />}</> : undefined}
             texto={tituloAgenda(e.titulo)}
-            detalle={[e.fin && !e.todo_el_dia ? `hasta ${horaDe(e.fin)}` : '', e.lugar ?? ''].filter(Boolean).join(' · ')}
+            detalle={[e.fin && !e.todo_el_dia ? `hasta ${horaDe(e.fin)}` : '', e.lugar ?? '', e.privado ? 'reservada' : ''].filter(Boolean).join(' · ')}
             tachado={e.estado === 'cancelado' || e.estado === 'suspendido'} />
         ))}
         {hoy && hoy.eventos.length > max && <MasLateral texto={`Ver los ${hoy.eventos.length}`} alPulsar={() => navegar('/agenda?vista=dia')} />}

@@ -13,6 +13,7 @@ import ViewKanbanOutlinedIcon from '@mui/icons-material/ViewKanbanOutlined'
 import GridViewOutlinedIcon from '@mui/icons-material/GridViewOutlined'
 import CalendarMonthOutlinedIcon from '@mui/icons-material/CalendarMonthOutlined'
 import FormatListBulletedIcon from '@mui/icons-material/FormatListBulleted'
+import AccountBalanceOutlinedIcon from '@mui/icons-material/AccountBalanceOutlined'
 import AddTaskOutlinedIcon from '@mui/icons-material/AddTaskOutlined'
 import { definirModuloWeb } from '@qillqa/tiqsi'
 
@@ -29,12 +30,15 @@ export const MINKA = definirModuloWeb({
     { etiqueta: 'Tablero', ruta: '/tareas?ver=tablero', icono: ViewKanbanOutlinedIcon, ayuda: 'Todas las tareas por estado; arrastrar para moverlas' },
     { etiqueta: 'Matriz', ruta: '/tareas?ver=matriz', icono: GridViewOutlinedIcon, ayuda: 'Urgente e importante: cada tarea se ordena sola por su plazo e importancia' },
     { etiqueta: 'Agenda', ruta: '/agenda', icono: CalendarMonthOutlinedIcon, ayuda: 'Calendario del despacho: mes, semana y día' },
-    { etiqueta: 'Todas', ruta: '/tareas?ver=todas', icono: FormatListBulletedIcon, ayuda: 'Las del equipo, con filtros' },
+    { etiqueta: 'Gestión pública', ruta: '/gestion-publica', icono: AccountBalanceOutlinedIcon, ayuda: 'El calendario del Estado: presupuesto, inversiones, abastecimiento, Cuenta General, control y legislatura' },
+    { etiqueta: 'Todas las tareas', ruta: '/tareas?ver=todas', icono: FormatListBulletedIcon, ayuda: 'Las tareas de todo el equipo, con filtros; las actividades están en «Agenda»' },
     { etiqueta: 'Nueva tarea', ruta: '/tareas?nueva=1', icono: AddTaskOutlinedIcon, accion: true, ayuda: 'A mano o desde el resultado del prompt de plan de tareas' },
   ],
   cargar: () => import('../../paginas/Tareas'),
   pantallas: [
     // La agenda: mes, semana, tres días y día, con lo por confirmar y los choques.
     { ruta: '/agenda', cargar: () => import('../../paginas/Agenda') },
+    // Los ciclos del Estado, con sus fases y sus fechas (2026-12-21).
+    { ruta: '/gestion-publica', cargar: () => import('../../paginas/GestionPublica') },
   ],
 })

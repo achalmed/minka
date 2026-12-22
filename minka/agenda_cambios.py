@@ -136,7 +136,7 @@ def todos_confirman(c: "Candidata", act: dict) -> bool:
     estados = {d: (c.respuestas.get(d) or {}).get("estado") for d in c.invitados}
     if nuestro in estados:
         estados[nuestro] = respuesta_de_invitado(act) or estados[nuestro]
-    return bool(estados) and all(v == "confirma" for v in estados.values())
+    return bool(estados) and all(v in ("confirma", "va_igual") for v in estados.values())   # «vamos igual», 2026-12-16
 
 
 # --- de qué órgano es: el Pleno o una comisión, por su nombre ---------------------------------------------------
@@ -720,6 +720,10 @@ async def _escribir(sesion, c: Candidata, cambios: dict, act: dict, destino: str
             e.ocurrencias = oc.poner(getattr(e, "ocurrencias", None), c.ocurrencia, nuevos)
             e.version = (e.version or 1) + 1
             e.actualizado_por = quien
+        # Un documento que anuncia la sesión de una fecha omitida (receso, Semana de representación) dice que sí la hay.
+        from minka.api_agenda import sesion_anunciada
+
+        await sesion_anunciada(sesion, e, c.ocurrencia)
         await _vincular(sesion, e, destino, usuario)
         return e.id, False, [f"evento:{e.id}"] if cambios else []
     nuevo = await _separar(sesion, e, c, tz, quien)

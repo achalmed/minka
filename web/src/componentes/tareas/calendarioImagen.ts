@@ -7,6 +7,11 @@
  * de varios días como barra arriba y los que se superponen en carriles, como en la pantalla. Mes: la cuadrícula con la
  * hora y el título de cada evento por día. Lo por confirmar que se ve en la pantalla sale también (2026-11-24): hueco,
  * con contorno y con su etiqueta, para que quien la recibe decida; el pie dice qué significa. Se dibuja al doble de resolución, para que se lea nítida al ampliarla.
+ *
+ * NADA SE CORTA (2026-12-21, Edison, al compartirla en el grupo: «sale incompleto, hay letras ocultándose»): cada bloque lleva
+ * su título, su lugar y su número de oficio completos, y es la rejilla la que cede. Las horas con mucho que decir crecen
+ * (`escalaElastica`), los días con reuniones a la misma hora se ensanchan y los vacíos se angostan. Primero se compone y se
+ * mide todo; después se dibuja. La misma imagen se descarga en PDF, en una sola página (`pdfDeImagen`).
  */
 import { COLOR_TIPO_CLARO, FONDO_TIPO_CLARO, type EventoAgenda, type Feriado } from './tipos'
 import {
@@ -14,10 +19,15 @@ import {
   minutosDe, tramos, tresDias,
 } from './calendario'
 import { tituloAgenda } from './rotuloAgenda'
-import { LETRA, lineas } from './fichaImagen'
+import { escalaElastica, envolver, unirNumeros } from './calendarioMedidas'
+import { LETRA } from './fichaImagen'
+import { oficiosDeEvento, sinEtiquetaDeOficio } from './oficiosDeEvento'
+import { pdfDeImagen } from './pdfDeImagen'
 import type { VistaCalendario } from './Calendario'
 
 const ESCALA = 2
+/** Lo que un lienzo admite en Safari del iPhone (16,7 millones de píxeles): un mes muy cargado baja de escala, no falla. */
+const PIXELES_MAXIMOS = 16_000_000
 const MARGEN = 40
 const TINTA = '#1D1D1F'
 const SECUNDARIO = '#515154'
@@ -25,7 +35,6 @@ const TENUE = '#66666B'
 const LINEA = '#E5E5EA'
 const LINEA_SUAVE = '#F0F0F3'
 const ROJO = '#C0392B'
-const ALTO_BARRA = 30
 
 export interface DatosImagen {
   vista: VistaCalendario
@@ -62,34 +71,120 @@ function hueco(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h
 /** El color de la hora: el del tipo, o gris en lo que falta confirmar. */
 const colorHora = (e: EventoAgenda) => (propuesto(e) ? SECUNDARIO : color(e))
 
-/** La etiqueta «Por confirmar», con su esquina superior izquierda en (x, y); devuelve su ancho. No cabe: no se dibuja. */
-function etiqueta(ctx: CanvasRenderingContext2D, x: number, y: number, ancho: number): number {
+/** La etiqueta «Por confirmar», con su esquina superior izquierda en (x, y). */
+function etiqueta(ctx: CanvasRenderingContext2D, x: number, y: number) {
   ctx.font = `650 12px ${LETRA}`
   const w = ctx.measureText(POR_CONFIRMAR).width + 14
-  if (w > ancho) {
-    // Columna angosta: sin la pastilla, en letra menor.
-    ctx.font = `650 11px ${LETRA}`
-    const solo = ctx.measureText(POR_CONFIRMAR).width
-    if (solo > ancho + 4) return 0
-    ctx.fillStyle = TINTA
-    ctx.fillText(POR_CONFIRMAR, x, y + 13)
-    return solo
-  }
   ctx.fillStyle = TINTA
   ctx.beginPath()
-  ctx.roundRect(x, y, w, 18, 5)
+  ctx.roundRect(x, y, w, ALTO_ETIQUETA, 5)
   ctx.fill()
   ctx.fillStyle = '#FFFFFF'
   ctx.fillText(POR_CONFIRMAR, x + 7, y + 13.5)
-  return w
 }
 
-/** Un texto en una línea que cabe en `ancho`, con «…» si hay que cortarlo. */
-function cortar(ctx: CanvasRenderingContext2D, texto: string, ancho: number): string {
-  if (ctx.measureText(texto).width <= ancho) return texto
-  let t = texto
-  while (t.length > 1 && ctx.measureText(`${t}…`).width > ancho) t = t.slice(0, -1)
-  return `${t.trimEnd()}…`
+// ── El cuerpo de un bloque: sus líneas, completas y ya medidas ──────────────────────────────────────────────────────
+
+/** Una línea lista para dibujar; `hora` va al principio con el color de su tipo («09:00 Reunión con…»). */
+interface Linea { t: string; font: string; color: string; alto: number; tacha?: boolean; hora?: string; colorHora?: string }
+interface Cuerpo { lineas: Linea[]; etiqueta: boolean; alto: number }
+
+const ALTO_ETIQUETA = 18
+const AIRE = 8
+
+/**
+ * Todo lo que un bloque dice, partido en las líneas que pida un ancho: el título, la hora (en su línea, o por delante del
+ * título en las barras y en el mes), el lugar y el número de oficio. Solo la hora de inicio (2026-12-02): la imagen que se
+ * comparte no dice hasta qué hora.
+ */
+function componer(ctx: CanvasRenderingContext2D, e: EventoAgenda, ancho: number, o: { letra?: number; horaAparte?: boolean; lugar?: boolean; etiqueta?: boolean } = {}): Cuerpo {
+  const letra = o.letra ?? 14
+  const alto = letra + 4
+  const salida: Linea[] = []
+  const texto = (t: string, font: string, color: string, mas: Partial<Linea> = {}) => {
+    ctx.font = font
+    envolver(unirNumeros(t), ancho, (x) => ctx.measureText(x).width).forEach((l) => salida.push({ t: l, font, color, alto, ...mas }))
+  }
+  const oficios = oficiosDeEvento(e.vinculos)
+  // Cada clase de documento en su línea.
+  const titulo = sinEtiquetaDeOficio(tituloAgenda(e.titulo), oficios)
+  const hora = e.todo_el_dia ? '' : horaDe(e.inicio)
+  const delante = hora && !o.horaAparte ? hora : ''
+  texto(delante ? `${delante} ${titulo}` : titulo, `650 ${letra}px ${LETRA}`, TINTA, { tacha: tachado(e) })
+  if (delante && salida.length) Object.assign(salida[0], { hora: delante, colorHora: colorHora(e) })
+  if (hora && o.horaAparte) texto(hora, `650 ${letra - 1}px ${LETRA}`, colorHora(e))
+  if (o.lugar && e.lugar) texto(e.lugar, `400 ${letra - 1}px ${LETRA}`, SECUNDARIO)
+  oficios.forEach((n) => texto(n, `600 ${letra - 1}px ${LETRA}`, SECUNDARIO))
+  const conEtiqueta = Boolean(o.etiqueta) && propuesto(e)
+  return { lineas: salida, etiqueta: conEtiqueta, alto: AIRE * 2 - 2 + (conEtiqueta ? ALTO_ETIQUETA + 4 : 0) + salida.reduce((s, l) => s + l.alto, 0) }
+}
+
+/** El bloque: su fondo (o su contorno, si falta confirmar) y su cuerpo desde arriba. */
+function bloque(ctx: CanvasRenderingContext2D, e: EventoAgenda, c: Cuerpo, x: number, y: number, ancho: number, alto: number, radio = 8) {
+  if (propuesto(e)) hueco(ctx, x, y, ancho, alto, radio)
+  else {
+    ctx.fillStyle = fondo(e)
+    ctx.beginPath()
+    ctx.roundRect(x, y, ancho, alto, radio)
+    ctx.fill()
+  }
+  let yl = y + AIRE - 1
+  if (c.etiqueta) { etiqueta(ctx, x + AIRE, yl); yl += ALTO_ETIQUETA + 4 }
+  for (const l of c.lineas) {
+    const base = yl + l.alto - 5
+    let desde = x + AIRE
+    let t = l.t
+    ctx.font = l.font
+    if (l.hora) {
+      ctx.fillStyle = l.colorHora ?? l.color
+      ctx.fillText(l.hora, desde, base)
+      desde += ctx.measureText(`${l.hora} `).width
+      t = t.slice(l.hora.length).trimStart()
+    }
+    ctx.fillStyle = l.color
+    ctx.fillText(t, desde, base)
+    if (l.tacha) ctx.fillRect(desde, base - 5, ctx.measureText(t).width, 1.5)
+    yl += l.alto
+  }
+}
+
+/** Los de varios días y los de todo el día de una fila de días: cada barra baja hasta la última de SUS días (una larga de
+ *  un solo día no abre un hueco en los demás); `fondos`, hasta dónde llegan en cada día, y `alto`, en el que más. */
+function componerBarras(ctx: CanvasRenderingContext2D, eventos: EventoAgenda[], isos: string[], xs: number[]) {
+  const barras = tramos(eventos, isos).map((t) => {
+    const x = xs[t.desde] + 4
+    const ancho = xs[t.hasta + 1] - 4 - x
+    return { ...t, x, ancho, y: 0, cuerpo: componer(ctx, t.ev, ancho - AIRE * 2, { lugar: true, etiqueta: true }) }
+  })
+  const fondos = isos.map(() => 0)
+  for (const b of [...barras].sort((p, q) => p.renglon - q.renglon)) {
+    b.y = Math.max(...fondos.slice(b.desde, b.hasta + 1))
+    fondos.fill(b.y + b.cuerpo.alto + 5, b.desde, b.hasta + 1)
+  }
+  return {
+    fondos,
+    alto: Math.max(0, ...fondos),
+    dibujar: (en: CanvasRenderingContext2D, y: number) => barras.forEach((b) => bloque(en, b.ev, b.cuerpo, b.x, y + b.y, b.ancho, b.cuerpo.alto, 6)),
+  }
+}
+
+/** Los feriados y las fechas cívicas de cada día, completos: las líneas de cada uno y las del que más tiene. */
+function componerFeriados(ctx: CanvasRenderingContext2D, d: DatosImagen, isos: string[], anchos: number[]) {
+  const font = (fs?: Feriado[]) => `${esFeriado(fs) ? 600 : 'italic 400'} 12px ${LETRA}`
+  const textos = isos.map((iso, i) => {
+    const fs = d.feriados?.[iso]
+    ctx.font = font(fs)
+    return fs?.length ? envolver(fs.map((f) => f.nombre).join(' · '), anchos[i] - 20, (x) => ctx.measureText(x).width) : []
+  })
+  return {
+    alto: Math.max(0, ...textos.map((t) => t.length)) * 15,
+    dibujar: (en: CanvasRenderingContext2D, i: number, x: number, y: number) => {
+      const fs = d.feriados?.[isos[i]]
+      en.fillStyle = esFeriado(fs) ? ROJO : TENUE
+      en.font = font(fs)
+      textos[i].forEach((t, j) => en.fillText(t, x, y + j * 15))
+    },
+  }
 }
 
 const eventosDelDia = (eventos: EventoAgenda[], dia: string) =>
@@ -103,9 +198,10 @@ function lienzo(ancho: number, alto: number): [HTMLCanvasElement, CanvasRenderin
   const c = document.createElement('canvas')
   const ctx = c.getContext('2d')
   if (!ctx) throw new Error('El navegador no deja dibujar la imagen.')
-  c.width = Math.ceil(ancho * ESCALA)
-  c.height = Math.ceil(alto * ESCALA)
-  ctx.scale(ESCALA, ESCALA)
+  const escala = Math.min(ESCALA, Math.sqrt(PIXELES_MAXIMOS / (ancho * alto)))
+  c.width = Math.floor(ancho * escala)
+  c.height = Math.floor(alto * escala)
+  ctx.scale(escala, escala)
   ctx.fillStyle = '#FFFFFF'
   ctx.fillRect(0, 0, ancho, alto)
   ctx.textBaseline = 'alphabetic'
@@ -159,248 +255,176 @@ function pie(ctx: CanvasRenderingContext2D, alto: number, conPropuestos: boolean
   ctx.fillText('Por confirmar', x + 32, alto - 24)
 }
 
-/** Una barra de varios días (o de todo el día) entre dos x. */
-function barra(ctx: CanvasRenderingContext2D, e: EventoAgenda, x: number, y: number, ancho: number) {
-  if (propuesto(e)) hueco(ctx, x, y, ancho, ALTO_BARRA - 6, 6)
-  else {
-    ctx.fillStyle = fondo(e)
-    ctx.beginPath()
-    ctx.roundRect(x, y, ancho, ALTO_BARRA - 6, 6)
-    ctx.fill()
-  }
-  let xt = x + 8
-  if (propuesto(e)) {
-    const w = etiqueta(ctx, xt, y + 3, ancho / 2)
-    xt += w ? w + 6 : 0
-  }
-  ctx.fillStyle = TINTA
-  ctx.font = `600 14px ${LETRA}`
-  ctx.fillText(cortar(ctx, `${e.todo_el_dia ? '' : `${horaDe(e.inicio)} `}${tituloAgenda(e.titulo)}`, x + ancho - 8 - xt), xt, y + 17)
-}
+/** Los bordes de las columnas (una más que los días) a partir de sus anchos. */
+const bordes = (x0: number, anchos: number[]): number[] => anchos.reduce((xs, a) => [...xs, xs[xs.length - 1] + a], [x0])
 
 /** Día, tres días o semana: columnas con horas. */
 function columnas(d: DatosImagen, dias: Date[]): HTMLCanvasElement {
   const isos = dias.map(isoDia)
-  const anchoCol = dias.length === 7 ? 200 : dias.length === 3 ? 340 : 620
-  const canal = 64
-  const ancho = MARGEN * 2 + canal + anchoCol * dias.length
-  const barras = tramos(d.eventos, isos)
-  const renglones = barras.reduce((m, t) => Math.max(m, t.renglon + 1), 0)
-  const conFeriado = isos.some((i) => d.feriados?.[i]?.length)
+  const [, medir] = lienzo(1, 1)
+  // Lo de cada día en sus carriles. Un fin igual o anterior al inicio cuenta como sin fin (una hora), como en la pantalla.
+  const porDia = isos.map((iso) => carriles(eventosDelDia(d.eventos, iso).filter((e) => !esDeFranja(e))
+    .map((ev) => ({ ev, inicio: ev.inicio, fin: ev.fin && ev.fin > ev.inicio ? ev.fin : null }))))
+  // El ancho de cada día: el doble si tiene dos a la misma hora; el vacío cede el suyo (salvo que una barra lo use).
+  const [base, porCarril, vacio] = dias.length === 7 ? [210, 180, 150] : dias.length === 3 ? [340, 220, 340] : [620, 260, 620]
+  const conBarra = new Set(tramos(d.eventos, isos).filter((t) => t.desde === t.hasta).map((t) => t.desde))
+  const anchos = porDia.map((p, i) => (p.length ? Math.max(base, ...p.map((c) => c.de * porCarril)) : conBarra.has(i) ? base : vacio))
+  const x0 = MARGEN + 64
+  const xs = bordes(x0, anchos)
+  const xFin = xs[xs.length - 1]
+  const ancho = xFin + MARGEN
+
+  const bloques = porDia.flatMap((p, i) => p.map(({ ev: { ev, inicio, fin }, carril, de, ancho: cuantos }) => {
+    const anchoCarril = (anchos[i] - 8) / de
+    const anchoEv = anchoCarril * cuantos - 4
+    const cuerpo = componer(medir, ev, anchoEv - AIRE * 2, { horaAparte: true, lugar: true, etiqueta: true })
+    const ini = minutosDe(inicio)
+    return { ev, cuerpo, x: xs[i] + 4 + carril * anchoCarril, ancho: anchoEv, ini, fin: fin ? minutosDe(fin) : ini + 60, alto: cuerpo.alto + 4 }
+  }))
   const [h0, h1] = franjaHoras(d.eventos, isos)
-  // Con algo por confirmar, horas más altas: una actividad de una hora lleva su etiqueta en línea propia.
-  const altoHora = d.eventos.some((e) => propuesto(e) && !esDeFranja(e)) ? 84 : 64
+  const yDe = escalaElastica(bloques, h0, h1, 56)
+  const barras = componerBarras(medir, d.eventos, isos, xs)
+  const feriados = componerFeriados(medir, d, isos, anchos)
+
   const yDias = 116
-  const altoDias = conFeriado ? 62 : 44
-  const yBarras = yDias + altoDias
-  const yGrilla = yBarras + renglones * ALTO_BARRA + 10
-  const alto = yGrilla + (h1 - h0) * altoHora + 64
+  const yBarras = yDias + 44 + (feriados.alto ? feriados.alto + 4 : 0)
+  const yGrilla = yBarras + barras.alto + 8
+  const yFin = yGrilla + yDe(h1 * 60)
+  const alto = yFin + 64
   const [c, ctx] = lienzo(ancho, alto)
-  const x0 = MARGEN + canal
   encabezado(ctx, d.titulo)
 
   // Los días: «LUN 2», en rojo si es feriado, y el nombre del feriado o de la fecha cívica debajo.
   isos.forEach((iso, i) => {
-    const x = x0 + i * anchoCol
-    const fs = d.feriados?.[iso]
+    const x = xs[i]
     ctx.fillStyle = TENUE
     ctx.font = `600 14px ${LETRA}`
     const nombre = DIAS_CORTOS[diaSemana(dias[i])].toUpperCase()
     ctx.fillText(nombre, x + 10, yDias + 24)
     const xNumero = x + 10 + ctx.measureText(nombre).width + 6
-    ctx.fillStyle = esFeriado(fs) ? ROJO : TINTA
+    ctx.fillStyle = esFeriado(d.feriados?.[iso]) ? ROJO : TINTA
     ctx.font = `700 22px ${LETRA}`
     ctx.fillText(String(dias[i].getDate()), xNumero, yDias + 25)
-    if (fs?.length) {
-      ctx.fillStyle = esFeriado(fs) ? ROJO : TENUE
-      ctx.font = `${esFeriado(fs) ? 600 : 'italic 400'} 12px ${LETRA}`
-      ctx.fillText(cortar(ctx, fs.map((f) => f.nombre).join(' · '), anchoCol - 20), x + 10, yDias + 46)
-    }
+    feriados.dibujar(ctx, i, x + 10, yDias + 46)
   })
   // Líneas: las de cada día de arriba abajo y las de cada hora.
   ctx.fillStyle = LINEA
-  for (let i = 0; i <= dias.length; i++) ctx.fillRect(x0 + i * anchoCol, yDias, 1, alto - 64 - yDias)
-  ctx.fillRect(MARGEN, yGrilla, ancho - MARGEN * 2, 1)
+  xs.forEach((x) => ctx.fillRect(x, yDias, 1, yFin - yDias))
+  ctx.fillRect(MARGEN, yGrilla, xFin - MARGEN, 1)
   for (let h = h0; h <= h1; h++) {
-    const y = yGrilla + (h - h0) * altoHora
+    const y = yGrilla + yDe(h * 60)
     ctx.fillStyle = h === h0 ? LINEA : LINEA_SUAVE
-    ctx.fillRect(x0, y, anchoCol * dias.length, 1)
-    if (h > h0 && h < h1) {
+    ctx.fillRect(x0, y, xFin - x0, 1)
+    if (h < h1) {
       ctx.fillStyle = TENUE
       ctx.font = `400 13px ${LETRA}`
       ctx.textAlign = 'right'
-      ctx.fillText(`${String(h).padStart(2, '0')}:00`, x0 - 10, y + 5)
+      // La primera, bajo la línea que separa la rejilla de las barras; las demás, a la altura de la suya.
+      ctx.fillText(`${String(h).padStart(2, '0')}:00`, x0 - 10, y + (h === h0 ? 14 : 5))
       ctx.textAlign = 'left'
     }
   }
-  // Los de varios días, arriba como barra.
-  barras.forEach((t) => barra(ctx, t.ev, x0 + t.desde * anchoCol + 4, yBarras + t.renglon * ALTO_BARRA, (t.hasta - t.desde + 1) * anchoCol - 8))
-
-  // Los de cada día, en su hora y en carriles si se superponen.
-  isos.forEach((iso, i) => {
-    const conHora = eventosDelDia(d.eventos, iso).filter((e) => !esDeFranja(e))
-    for (const { ev, carril, de, ancho: cuantos } of carriles(conHora)) {
-      const ini = Math.max(h0 * 60, minutosDe(ev.inicio))
-      const finMin = ev.fin && isoDia(new Date(ev.fin)) === iso ? minutosDe(ev.fin) : ev.fin ? h1 * 60 : ini + 60
-      const fin = Math.min(h1 * 60, Math.max(finMin, ini + 30))
-      const y = yGrilla + ((ini - h0 * 60) / 60) * altoHora + 2
-      const altoEv = Math.max(26, ((fin - ini) / 60) * altoHora - 4)
-      const anchoCarril = (anchoCol - 8) / de
-      const x = x0 + i * anchoCol + 4 + carril * anchoCarril
-      const anchoEv = anchoCarril * cuantos - 4
-      if (propuesto(ev)) hueco(ctx, x, y, anchoEv, altoEv, 8)
-      else {
-        ctx.fillStyle = fondo(ev)
-        ctx.beginPath()
-        ctx.roundRect(x, y, anchoEv, altoEv, 8)
-        ctx.fill()
-      }
-      // El título en las líneas que quepan, la hora debajo y el lugar si queda sitio.
-      const util = anchoEv - 16
-      const lineasTotales = Math.max(1, Math.floor((altoEv - 10) / 18))
-      const conHoraTxt = lineasTotales >= 2
-      // La etiqueta va en su línea, arriba; en un bloque de dos líneas, tras la hora; en uno de una, tras el título.
-      const arriba = propuesto(ev) && lineasTotales >= 3
-      const libres = lineasTotales - (arriba ? 1 : 0)
-      const conLugar = Boolean(ev.lugar) && libres >= 4
-      let yt = y + 19
-      if (arriba && etiqueta(ctx, x + 7, y + 7, util)) yt += 22
-      const anchoEtiqueta = propuesto(ev) && !arriba && util >= 220 ? 110 : 0
-      ctx.font = `650 14px ${LETRA}`
-      const titulo = lineas(ctx, tituloAgenda(ev.titulo), util, Math.max(1, libres - (conHoraTxt ? 1 : 0) - (conLugar ? 1 : 0)))
-      ctx.fillStyle = TINTA
-      titulo.forEach((l) => {
-        const t = cortar(ctx, l, conHoraTxt ? util : util - anchoEtiqueta)
-        ctx.fillText(t, x + 8, yt)
-        if (tachado(ev)) ctx.fillRect(x + 8, yt - 5, ctx.measureText(t).width, 1.5)
-        if (anchoEtiqueta && !conHoraTxt) etiqueta(ctx, x + 14 + ctx.measureText(t).width, yt - 13, anchoEtiqueta)
-        yt += 18
-      })
-      if (conHoraTxt) {
-        ctx.fillStyle = colorHora(ev)
-        ctx.font = `650 13px ${LETRA}`
-        // Solo la hora de inicio (2026-12-02): la imagen que se comparte no dice hasta qué hora. El alto del bloque
-        // sigue mostrando cuánto dura.
-        const t = cortar(ctx, horaDe(ev.inicio), util)
-        ctx.fillText(t, x + 8, yt)
-        let usado = ctx.measureText(t).width
-        if (anchoEtiqueta) usado += etiqueta(ctx, x + 14 + usado, yt - 13, util - usado - 6) + 6
-        // Sin línea propia para el lugar (una actividad de una hora), va tras la hora si queda sitio: quien decide lo necesita.
-        if (!conLugar && ev.lugar && util - usado > 90) {
-          ctx.fillStyle = SECUNDARIO
-          ctx.font = `400 13px ${LETRA}`
-          ctx.fillText(cortar(ctx, ev.lugar, util - usado - 8), x + 16 + usado, yt)
-        }
-        yt += 18
-      }
-      if (conLugar) {
-        ctx.fillStyle = SECUNDARIO
-        ctx.font = `400 13px ${LETRA}`
-        ctx.fillText(cortar(ctx, ev.lugar, util), x + 8, yt)
-      }
-    }
-  })
+  barras.dibujar(ctx, yBarras)
+  // Los de cada día, en su hora: el bloque dura lo que dura y su texto siempre cabe.
+  for (const b of bloques) {
+    const y = yGrilla + yDe(b.ini)
+    bloque(ctx, b.ev, b.cuerpo, b.x, y + 2, b.ancho, yDe(b.fin) - yDe(b.ini) - 4)
+  }
   cuenta(ctx, ancho, d.eventos)
   pie(ctx, alto, d.eventos.some(propuesto))
   return c
 }
 
-/** Mes: la cuadrícula, con la hora y el título de cada evento en su día. */
+/** Mes: la cuadrícula, con todo lo de cada día: la hora, el título y el número de oficio. La fila crece con el día más lleno. */
 function mes(d: DatosImagen): HTMLCanvasElement {
   const dias = cuadriculaMes(d.fecha)
-  const ancho = 1400
+  const ancho = 1600
   const anchoCol = (ancho - MARGEN * 2) / 7
+  const anchos = Array(7).fill(anchoCol) as number[]
+  const xs = bordes(MARGEN, anchos)
   const yDias = 116
-  const MAX = 6
+  const [, medir] = lienzo(1, 1)
   const filas = Array.from({ length: dias.length / 7 }, (_, f) => {
     const semana = dias.slice(f * 7, f * 7 + 7)
     const isos = semana.map(isoDia)
-    const barras = tramos(d.eventos, isos)
-    const renglones = barras.reduce((m, t) => Math.max(m, t.renglon + 1), 0)
-    const porDia = isos.map((iso) => eventosDelDia(d.eventos, iso).filter((e) => !esDeFranja(e)).sort((a, b) => a.inicio.localeCompare(b.inicio)))
-    const n = Math.min(MAX + 1, Math.max(0, ...porDia.map((p) => p.length)))
-    const conFeriado = isos.some((i) => d.feriados?.[i]?.length)
-    return { semana, isos, barras, renglones, porDia, conFeriado, alto: Math.max(120, 40 + (conFeriado ? 16 : 0) + renglones * ALTO_BARRA + n * 22 + 12) }
+    const barras = componerBarras(medir, d.eventos, isos, xs)
+    const feriados = componerFeriados(medir, d, isos, anchos)
+    const porDia = isos.map((iso) => eventosDelDia(d.eventos, iso).filter((e) => !esDeFranja(e)).sort((a, b) => a.inicio.localeCompare(b.inicio))
+      .map((ev) => ({ ev, cuerpo: componer(medir, ev, anchoCol - 8 - AIRE * 2, { letra: 13 }) })))
+    const cabeza = 34 + feriados.alto
+    // Lo de cada día empieza bajo sus propias barras, no bajo las del vecino.
+    const cuerpo = Math.max(0, ...porDia.map((p, i) => barras.fondos[i] + p.reduce((s, x) => s + x.cuerpo.alto + 4, 0)))
+    return { semana, isos, barras, feriados, porDia, cabeza, alto: Math.max(110, cabeza + cuerpo + 8) }
   })
   const alto = yDias + 32 + filas.reduce((s, f) => s + f.alto, 0) + 64
   const [c, ctx] = lienzo(ancho, alto)
   encabezado(ctx, d.titulo)
   ctx.fillStyle = TENUE
   ctx.font = `600 13px ${LETRA}`
-  DIAS_CORTOS.forEach((n, i) => ctx.fillText(n.toUpperCase(), MARGEN + i * anchoCol + 10, yDias + 20))
+  DIAS_CORTOS.forEach((n, i) => ctx.fillText(n.toUpperCase(), xs[i] + 10, yDias + 20))
   let y = yDias + 32
   const delMes = d.fecha.getMonth()
   for (const f of filas) {
     ctx.fillStyle = LINEA
     ctx.fillRect(MARGEN, y, ancho - MARGEN * 2, 1)
     f.semana.forEach((dia, i) => {
-      const x = MARGEN + i * anchoCol
-      const fs = d.feriados?.[f.isos[i]]
+      // Las líneas de los días van antes que los bloques: una barra de varios días las tapa, no la cruzan.
+      ctx.fillStyle = LINEA
+      ctx.fillRect(xs[i], y, 1, f.alto)
+      if (i === 6) ctx.fillRect(xs[7], y, 1, f.alto)
       if (dia.getMonth() !== delMes) {
         ctx.fillStyle = '#FAFAFB'
-        ctx.fillRect(x + 1, y + 1, anchoCol - 1, f.alto - 1)
+        ctx.fillRect(xs[i] + 1, y + 1, anchoCol - 1, f.alto - 1)
       }
-      ctx.fillStyle = dia.getMonth() !== delMes ? TENUE : esFeriado(fs) ? ROJO : TINTA
+      ctx.fillStyle = dia.getMonth() !== delMes ? TENUE : esFeriado(d.feriados?.[f.isos[i]]) ? ROJO : TINTA
       ctx.font = `700 16px ${LETRA}`
-      ctx.fillText(String(dia.getDate()), x + 10, y + 24)
-      if (fs?.length) {
-        ctx.fillStyle = esFeriado(fs) ? ROJO : TENUE
-        ctx.font = `${esFeriado(fs) ? 600 : 'italic 400'} 11px ${LETRA}`
-        ctx.fillText(cortar(ctx, fs.map((x) => x.nombre).join(' · '), anchoCol - 46), x + 36, y + 23)
-      }
-      // Los de este día con hora, uno por línea; lo que no cabe, «+n más».
-      let yl = y + 40 + (f.conFeriado ? 16 : 0) + f.renglones * ALTO_BARRA + 14
-      const lista = f.porDia[i]
-      lista.slice(0, lista.length > MAX ? MAX - 1 : MAX).forEach((e) => {
-        if (propuesto(e)) hueco(ctx, x + 5, yl - 15, anchoCol - 10, 20, 5)
-        ctx.fillStyle = colorHora(e)
-        ctx.font = `650 12.5px ${LETRA}`
-        const hora = e.todo_el_dia ? '' : `${horaDe(e.inicio)} `
-        ctx.fillText(hora, x + 10, yl)
-        const ancho = ctx.measureText(hora).width
-        ctx.fillStyle = TINTA
-        ctx.font = `400 12.5px ${LETRA}`
-        const t = cortar(ctx, tituloAgenda(e.titulo), anchoCol - 20 - ancho)
-        ctx.fillText(t, x + 10 + ancho, yl)
-        if (tachado(e)) ctx.fillRect(x + 10 + ancho, yl - 4, ctx.measureText(t).width, 1)
-        yl += 22
-      })
-      if (lista.length > MAX) {
-        ctx.fillStyle = SECUNDARIO
-        ctx.font = `600 12px ${LETRA}`
-        ctx.fillText(`+${lista.length - (MAX - 1)} más`, x + 10, yl)
+      ctx.fillText(String(dia.getDate()), xs[i] + 10, y + 24)
+      f.feriados.dibujar(ctx, i, xs[i] + 10, y + 42)
+      let yl = y + f.cabeza + f.barras.fondos[i]
+      for (const { ev, cuerpo } of f.porDia[i]) {
+        bloque(ctx, ev, cuerpo, xs[i] + 4, yl, anchoCol - 8, cuerpo.alto, 6)
+        yl += cuerpo.alto + 4
       }
     })
-    f.barras.forEach((t) => barra(ctx, t.ev, MARGEN + t.desde * anchoCol + 4, y + 36 + (f.conFeriado ? 16 : 0) + t.renglon * ALTO_BARRA, (t.hasta - t.desde + 1) * anchoCol - 8))
+    f.barras.dibujar(ctx, y + f.cabeza)
     y += f.alto
   }
   ctx.fillStyle = LINEA
   ctx.fillRect(MARGEN, y, ancho - MARGEN * 2, 1)
-  for (let i = 0; i <= 7; i++) ctx.fillRect(MARGEN + i * anchoCol, yDias + 32, 1, y - yDias - 32)
   cuenta(ctx, ancho, d.eventos)
   pie(ctx, alto, d.eventos.some(propuesto))
   return c
 }
 
+const dibujar = (d: DatosImagen): HTMLCanvasElement => (d.vista === 'mes' ? mes(d)
+  : columnas(d, d.vista === 'semana' ? diasDeLaSemana(d.fecha) : d.vista === 'tres' ? tresDias(d.fecha) : [d.fecha]))
+
+const aBlob = (c: HTMLCanvasElement, tipo: string, calidad?: number): Promise<Blob> =>
+  new Promise((resolver, rechazar) => c.toBlob((b) => (b ? resolver(b) : rechazar(new Error('No se pudo crear la imagen.'))), tipo, calidad))
+
 /** Dibuja la vista y la devuelve en PNG. */
-export function calendarioPng(d: DatosImagen): Promise<Blob> {
-  const c = d.vista === 'mes' ? mes(d)
-    : columnas(d, d.vista === 'semana' ? diasDeLaSemana(d.fecha) : d.vista === 'tres' ? tresDias(d.fecha) : [d.fecha])
-  return new Promise((resolver, rechazar) => c.toBlob((b) => (b ? resolver(b) : rechazar(new Error('No se pudo crear la imagen.'))), 'image/png'))
+export const calendarioPng = async (d: DatosImagen): Promise<Blob> => aBlob(dibujar(d), 'image/png')
+
+/** La misma vista en un PDF de una página: se envía como documento, y Telegram o WhatsApp no la comprimen. */
+export async function calendarioPdf(d: DatosImagen): Promise<Blob> {
+  const c = dibujar(d)
+  const jpeg = new Uint8Array(await (await aBlob(c, 'image/jpeg', 0.95)).arrayBuffer())
+  return new Blob([pdfDeImagen(jpeg, c.width, c.height)], { type: 'application/pdf' })
 }
 
 /** «Agenda_2026-11-02_a_2026-11-08.png», o el mes, o el día. */
-export function nombreImagen(d: DatosImagen): string {
-  if (d.vista === 'mes') return `Agenda_${isoDia(d.fecha).slice(0, 7)}.png`
+export function nombreImagen(d: DatosImagen, extension: 'png' | 'pdf' = 'png'): string {
+  if (d.vista === 'mes') return `Agenda_${isoDia(d.fecha).slice(0, 7)}.${extension}`
   const dias = d.vista === 'semana' ? diasDeLaSemana(d.fecha) : d.vista === 'tres' ? tresDias(d.fecha) : [d.fecha]
-  return dias.length > 1 ? `Agenda_${isoDia(dias[0])}_a_${isoDia(dias[dias.length - 1])}.png` : `Agenda_${isoDia(dias[0])}.png`
+  return `Agenda_${[...new Set([isoDia(dias[0]), isoDia(dias[dias.length - 1])])].join('_a_')}.${extension}`
 }
 
-export async function descargarCalendario(d: DatosImagen): Promise<void> {
-  const b = await calendarioPng(d)
+/** Descarga la vista como imagen o en PDF. */
+export async function descargarCalendario(d: DatosImagen, extension: 'png' | 'pdf' = 'png'): Promise<void> {
+  const b = await (extension === 'pdf' ? calendarioPdf(d) : calendarioPng(d))
   const a = document.createElement('a')
   a.href = URL.createObjectURL(b)
-  a.download = nombreImagen(d)
+  a.download = nombreImagen(d, extension)
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 5000)
 }

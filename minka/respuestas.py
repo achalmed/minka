@@ -6,20 +6,28 @@ poder hacerlo manualmente también»).
 Cada invitado es un documento de la entidad vinculado a la actividad (`doc:N`, el oficio que lo invita o que pide la
 reunión). Su respuesta se guarda en ese vínculo (`minka_vinculos.datos["respuesta"]`):
 
-    {estado: confirma | reprograma | cancela, medio: documento | whatsapp | llamada | correo | presencial | otro,
+    {estado: confirma | va_igual | reprograma | cancela, medio: documento | whatsapp | llamada | correo | presencial | otro,
      fecha: AAAA-MM-DD, nota, por (cuenta), origen: manual | documento, entrada: «entrada:N» (el recibido que respondió)}
 
 Sin respuesta = sin la clave. La pone una persona desde la tarjeta (`PUT /eventos/{id}/respuesta`) o la Mesa de Partes al
 registrar el recibido que contesta el oficio (`al_responder`, por «agenda.v1».respuesta_de_invitado). Lo que puso una
 persona no lo pisa un documento: solo otra persona.
 
-La confirmación general sale cuando todos confirmaron (`resumen`). Puro, salvo `al_responder` y `poner`.
+La confirmación general sale cuando todos confirmaron (`resumen`). Y entonces la actividad POR CONFIRMAR se confirma sola
+(2026-12-16, Edison, por la visita del OF-0272: «es solo un invitado, no quedan invitados por confirmar: ya debió marcar
+confirmar automáticamente»): `confirmar_si_todos`, tras guardar cada respuesta. Una descartada no vuelve sola. Puro, salvo
+`al_responder`, `poner`, `de_evento` y `confirmar_si_todos`.
 """
 from __future__ import annotations
 
 from datetime import date, datetime
 
-ESTADOS = {"confirma": "Confirmó", "reprograma": "Pide reprogramar", "cancela": "No asistirá"}
+ESTADOS = {"confirma": "Confirmó", "va_igual": "No confirmó, vamos igual", "reprograma": "Pide reprogramar",
+           "cancela": "No asistirá"}
+# «No confirmó, vamos igual» (2026-12-16, Edison, por la reunión con SEDA y la SUNASS: «no confirmó pero vamos a ir»): no
+# es lo que dijo el invitado sino lo que decidió el despacho sin su respuesta. Cuenta como resuelto para confirmar la
+# actividad (`resumen`.decidido), nunca como «todos confirmaron».
+RESUELTOS = ("confirma", "va_igual")
 MEDIOS = {"documento": "Documento", "whatsapp": "WhatsApp", "llamada": "Llamada", "correo": "Correo", "presencial": "En persona",
           "otro": "Otro medio"}
 # El tipo de respuesta que la Mesa de Partes lee del recibido (punku `RESPUESTA_TIPOS`) → la respuesta del invitado.
@@ -39,7 +47,7 @@ def normalizar(estado: str | None, medio: str | None = None, fecha: str | None =
     if not estado:
         return None
     if estado not in ESTADOS:
-        raise ValueError("Respuesta desconocida: va confirma, reprograma o cancela.")
+        raise ValueError("Respuesta desconocida: va confirma, va_igual, reprograma o cancela.")
     medio = str(medio or "otro").strip() or "otro"
     if medio not in MEDIOS:
         raise ValueError("Medio desconocido.")
@@ -67,14 +75,25 @@ def para_mostrar(r: dict | None, nombres: dict[int, str] | None = None) -> dict 
 
 
 def resumen(respuestas: list[dict | None]) -> dict:
-    """Cuántos invitados hay y qué respondieron: {invitados, confirma, reprograma, cancela, sin_respuesta, todos}. `todos`:
-    todos confirmaron (la confirmación general). Pura."""
+    """Cuántos invitados hay y qué respondieron: {invitados, confirma, va_igual, reprograma, cancela, sin_respuesta, todos,
+    decidido}. `todos`: todos confirmaron. `decidido`: ninguno queda por resolver, porque confirmó o porque se va igual sin
+    su confirmación (2026-12-16); es lo que confirma la actividad. Pura."""
     n = {k: 0 for k in ESTADOS}
     for r in respuestas:
         if r and r.get("estado") in n:
             n[r["estado"]] += 1
     total = len(respuestas)
-    return {"invitados": total, **n, "sin_respuesta": total - sum(n.values()), "todos": total > 0 and n["confirma"] == total}
+    return {"invitados": total, **n, "sin_respuesta": total - sum(n.values()), "todos": total > 0 and n["confirma"] == total,
+            "decidido": total > 0 and sum(n[k] for k in RESUELTOS) == total}
+
+
+def toca_confirmar(estado_evento: str | None, respuestas: list[dict | None]) -> bool:
+    """¿La actividad se confirma sola? Solo la que está por confirmar («propuesto») y cuando ninguno de sus invitados queda
+    por resolver: confirmó o «no confirmó, vamos igual». Con uno que pide reprogramar, no asistirá o no respondió, sigue
+    esperando a una persona. Pura."""
+    from minka.agenda_reglas import POR_CONFIRMAR
+
+    return estado_evento == POR_CONFIRMAR and resumen(respuestas)["decidido"]
 
 
 def puede_pisar(actual: dict | None, origen: str) -> bool:
@@ -161,3 +180,27 @@ async def al_responder(sesion, doc_id: int, entrada_id: int | None, estado: str,
                 if entrada not in actuales:
                     await svc.poner_vinculos(sesion, origen, [*actuales, entrada], por)
     return tocados
+
+
+async def de_evento(sesion, evento_id: int) -> list[dict | None]:
+    """La respuesta de cada invitado de la actividad (None el que no respondió), uno por oficio vinculado."""
+    from sqlalchemy import select
+
+    from minka.modelos import VinculoMinka
+
+    filas = (await sesion.execute(select(VinculoMinka.datos).where(
+        VinculoMinka.origen == f"evento:{int(evento_id)}", VinculoMinka.destino.like("doc:%")))).scalars().all()
+    return [(d or {}).get("respuesta") for d in filas]
+
+
+async def confirmar_si_todos(sesion, e, por: int | None) -> bool:
+    """Tras guardar una respuesta (ya con su commit): si `e` está por confirmar y todos sus invitados confirmaron, se
+    confirma como con el botón «Confirmar» (pasa al calendario y se anuncia, si no está reservada). → si la confirmó."""
+    from types import SimpleNamespace
+
+    from minka import acciones
+
+    if e is None or not toca_confirmar(e.estado, await de_evento(sesion, e.id)):
+        return False
+    await acciones.confirmar_evento(sesion, e, SimpleNamespace(id=por))
+    return True

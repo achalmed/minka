@@ -131,6 +131,7 @@ async def evento(evento_id: int, ocurrencia=None) -> dict | None:
 
     from minka.modelos import EventoAgenda, EventoParticipante
     from minka import ocurrencias as oc
+    from minka.agenda_detectada import descripcion_publica
     from minka.db import SesionMinka
 
     async with SesionMinka() as sesion:
@@ -159,7 +160,11 @@ async def evento(evento_id: int, ocurrencia=None) -> dict | None:
              # La repetición (2026-11-09): el recordatorio de una serie es de su ocurrencia, y la tarjeta dice cómo se repite.
              "recurrencia": e.recurrencia,
              "repeticion": ar.describir_recurrencia(e.recurrencia, e.inicio.astimezone(tz)) if e.recurrencia else ""}
-    return oc.de_la_ocurrencia(datos, fecha, e.inicio.astimezone(tz).date().isoformat(), getattr(e, "ocurrencias", None))
+    salida = oc.de_la_ocurrencia(datos, fecha, e.inicio.astimezone(tz).date().isoformat(), getattr(e, "ocurrencias", None))
+    # Las notas son lo que se comparte (el aviso del grupo y la imagen de la tarjeta; 2026-12-16): sin «Detectado en …: «…»»
+    # ni «Revíselo y confírmelo o bórrelo», que son del trabajo interno. `descripcion` queda entera.
+    salida["notas"] = descripcion_publica(salida.get("notas") or "")
+    return salida
 
 
 async def ficha(evento_id: int, ocurrencia=None) -> str | None:
@@ -1131,6 +1136,11 @@ async def respuesta_de_invitado(doc_id: int | None, entrada_id: int | None, resp
         async with SesionMinka() as sesion:
             ids = await rs.al_responder(sesion, int(doc_id), entrada_id, estado, usuario_id)
             await sesion.commit()
+            # El recibido que confirma al último invitado que faltaba confirma la actividad (2026-12-16).
+            from minka.modelos import EventoAgenda
+
+            for i in ids:
+                await rs.confirmar_si_todos(sesion, await sesion.get(EventoAgenda, i), usuario_id)
         return ids
     except Exception:  # noqa: BLE001: la respuesta es un dato más; el registro del recibido no depende de ella
         logging.getLogger("qillqa.tareas").exception("No se pudo anotar la respuesta del recibido %s al oficio %s", entrada_id, doc_id)

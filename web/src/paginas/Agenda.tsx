@@ -38,10 +38,16 @@ import AddIcon from '@mui/icons-material/Add'
 import UploadFileOutlinedIcon from '@mui/icons-material/UploadFileOutlined'
 import CalendarMonthOutlinedIcon from '@mui/icons-material/CalendarMonthOutlined'
 import ImageOutlinedIcon from '@mui/icons-material/ImageOutlined'
+import PictureAsPdfOutlinedIcon from '@mui/icons-material/PictureAsPdfOutlined'
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined'
+import AccountBalanceOutlinedIcon from '@mui/icons-material/AccountBalanceOutlined'
 import VisibilityOffOutlinedIcon from '@mui/icons-material/VisibilityOffOutlined'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
-import { api, Marco, BarraModulo, PALETA, ElegirEntrada, hay, BotonRedondo, Cuenta, FranjaTitulo, TINTA, entrada, type ParteContexto } from '@qillqa/tiqsi'
+import { api, Marco, BarraModulo, PALETA, ElegirEntrada, hay, BotonRedondo, Cuenta, FranjaTitulo, TINTA, entrada, BotonRecoger, PestanaPanel, usePanelRecogido, type ParteContexto } from '@qillqa/tiqsi'
+import OpenInFullIcon from '@mui/icons-material/OpenInFull'
+import Dialog from '@mui/material/Dialog'
+import DialogTitle from '@mui/material/DialogTitle'
+import DialogContent from '@mui/material/DialogContent'
 import ZoomInIcon from '@mui/icons-material/ZoomIn'
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown'
 import Menu from '@mui/material/Menu'
@@ -66,6 +72,8 @@ import type { Hoy } from '../componentes/tareas/PanelHoy'
 import { SIN_FILTROS, puestos, type Filtros } from '../componentes/tareas/filtrosPorConfirmar'
 import { propuestasVisibles } from '../componentes/tareas/solicitudesEnCalendario'
 import OrdinariasEnSemana from '../componentes/tareas/OrdinariasEnSemana'
+import type { MarcaGestion } from '../componentes/tareas/gestionPublica'
+import DialogoLegislatura from '../componentes/tareas/DialogoLegislatura'
 import { textoCruces } from '../componentes/tareas/organizar'
 import { tituloAgenda } from '../componentes/tareas/rotuloAgenda'
 import { LineaAtencion } from '../componentes/tareas/MarcaCruce'
@@ -88,7 +96,7 @@ const FLECHA = <Box component="svg" viewBox="0 0 24 24" aria-hidden sx={{ width:
  * (las que ya pasaron, tenues), con las tareas de la persona para hoy al pie. `lateral`: la tarjeta alta junto al
  * calendario; si no, una franja baja a todo el ancho con lo que sigue. Lee lo mismo que el «Hoy» del Inicio.
  */
-function HoyEnTinta({ lateral, alVerDia, alAbrirEvento }: { lateral: boolean; alVerDia: (fecha: string) => void; alAbrirEvento: (e: EventoAgenda) => void }) {
+function HoyEnTinta({ lateral, alVerDia, alAbrirEvento, alRecoger }: { lateral: boolean; alVerDia: (fecha: string) => void; alAbrirEvento: (e: EventoAgenda, delDia: EventoAgenda[]) => void; alRecoger?: () => void }) {
   const navegar = useNavigate()
   const [hoy, setHoy] = useState<Hoy | null>(null)
   const leer = useCallback(() => { api<Hoy>('/api/agenda/hoy').then(setHoy).catch(() => { /* sin el día, la tarjeta dice solo la fecha */ }) }, [])
@@ -105,7 +113,7 @@ function HoyEnTinta({ lateral, alVerDia, alAbrirEvento }: { lateral: boolean; al
   const resto = eventos.length - lista.length
   const vencidas = hoy?.tareas.filter((t) => t.vencida).length ?? 0
   const filaEvento = (e: EventoAgenda) => (
-    <ButtonBase key={e.clave ?? e.id} onClick={() => alAbrirEvento(e)} title={e.lugar ? `${tituloAgenda(e.titulo)} · ${e.lugar}` : tituloAgenda(e.titulo)}
+    <ButtonBase key={e.clave ?? e.id} onClick={() => alAbrirEvento(e, eventos)} title={e.lugar ? `${tituloAgenda(e.titulo)} · ${e.lugar}` : tituloAgenda(e.titulo)}
       sx={{ display: 'grid', gridTemplateColumns: '44px minmax(0, 1fr)', columnGap: 1.25, alignItems: 'start', textAlign: 'left', width: '100%', minHeight: 32, px: 1, py: 0.6, mx: -1, borderRadius: '10px', color: 'inherit',
         opacity: paso(e) ? 0.55 : 1, '&:hover': { bgcolor: VELO_TINTA }, '@media (pointer: coarse)': { minHeight: 44 } }}>
       <Box component="span" sx={{ fontSize: 13, fontWeight: 600, lineHeight: 1.4, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{e.todo_el_dia ? 'Día' : horaDe(e.inicio)}</Box>
@@ -139,7 +147,11 @@ function HoyEnTinta({ lateral, alVerDia, alAbrirEvento }: { lateral: boolean; al
   if (lateral) {
     return (
       <Box component="section" aria-label="Hoy" sx={{ ...TINTA, p: 2.5, display: 'grid', gap: 1.25, ...entrada(1) }}>
-        <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}><Box sx={{ flex: 1, minWidth: 0 }}>{cabeza}</Box>{verDia}</Box>
+        <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+          <Box sx={{ flex: 1, minWidth: 0 }}>{cabeza}</Box>{verDia}
+          {/* Sin la lista de por confirmar debajo, la columna se recoge desde aquí. */}
+          {alRecoger && <BotonRecoger lado="derecha" rotulo="Ocultar el panel de hoy y por confirmar" alPulsar={alRecoger} sx={{ color: 'inherit', opacity: 0.72, mr: -1, mt: 0.5 }} />}
+        </Box>
         {cifras}
         {lista.length > 0 && <Box sx={{ display: 'grid', gap: 0.25 }}>{lista.map(filaEvento)}</Box>}
         {resto > 0 && <Typography sx={{ fontSize: 12, opacity: 0.72 }}>y {resto} más</Typography>}
@@ -172,10 +184,12 @@ export default function Agenda() {
   const { eventos: solicitudes, error: errorSolicitudes } = useSolicitudes()
   const porConfirmar = solicitudes ? solicitudes.length : cuantasEsperan
   const [filtros, setFiltros] = useState<Filtros>(SIN_FILTROS)
-  // Junto al calendario la lista se puede recoger (2026-12-11, Edison: «opción para ocultar esto»); se recuerda.
-  const [listaOculta, setListaOculta] = useState(() => { try { return localStorage.getItem('qillqa_agenda_por_confirmar') === 'oculta' } catch { return false } })
-  const ocultarLista = (v: boolean) => { setListaOculta(v); try { localStorage.setItem('qillqa_agenda_por_confirmar', v ? 'oculta' : 'visible') } catch { /* sin almacenamiento */ } }
-  const alLado = ancho && porConfirmar > 0 && !listaOculta
+  // Junto al calendario la COLUMNA entera (el día de hoy y lo por confirmar) se recoge (2026-12-11, «opción para ocultar
+  // esto»; 2026-12-16, Edison: «el uno no está aplicando para la dos»: recoger solo la lista dejaba la tarjeta de hoy y el
+  // calendario igual de angosto). Se recuerda; quien ya había ocultado la lista la encuentra recogida.
+  const [ladoOculto, , ocultarLado] = usePanelRecogido('agenda_lateral', (() => { try { return localStorage.getItem('qillqa_agenda_por_confirmar') === 'oculta' } catch { return false } })())
+  const conLado = ancho && !ladoOculto
+  const alLado = conLado && porConfirmar > 0
   const [completas, setCompletas] = useState(() => { try { return localStorage.getItem('qillqa_agenda_tarjetas') !== 'compactas' } catch { return true } })
   const ponerCompletas = (v: boolean) => { setCompletas(v); try { localStorage.setItem('qillqa_agenda_tarjetas', v ? 'completas' : 'compactas') } catch { /* sin almacenamiento */ } }
   // El tamaño del calendario (2026-12-13, Edison, con la semana en un cuarto de la vista dividida: «opción de zoom solo
@@ -193,6 +207,11 @@ export default function Agenda() {
   const [anclaModo, setAnclaModo] = useState<HTMLElement | null>(null)
   const ponerModo = (m: ModoTarjeta) => { setAnclaModo(null); setModoTarjeta(m); try { localStorage.setItem('qillqa_agenda_tarjeta_modo', m) } catch { /* sin almacenamiento */ } }
   const pasoZoom = (d: number) => { const i = ZOOMS.indexOf(zoom) + d; if (i >= 0 && i < ZOOMS.length) ponerZoom(ZOOMS[i]) }
+  // SOLO EL CALENDARIO, EN UNA VENTANA FLOTANTE (2026-12-16, Edison: «visualizar en modo Zen Browser, solo ver el
+  // calendario»; y luego: «me refería a una ventana flotante, no a una pantalla completa»): la rejilla en el vistazo de
+  // Zen de Tiqsi (`ventanaZen`, del tema): grande, encima de la página atenuada, con las fechas, las vistas y el zoom en
+  // su barra; se cierra con la X, con Esc o con un clic fuera. Una tarjeta abierta desde la rejilla va encima de ella.
+  const [solo, setSolo] = useState(false)
   const vista: VistaCalendario = VISTAS.includes(consulta.get('vista') as VistaCalendario) ? (consulta.get('vista') as VistaCalendario) : 'tres'
   const fecha = useMemo(() => fechaDe(consulta.get('fecha')), [consulta])
   const [eventos, setEventos] = useState<EventoAgenda[]>([])
@@ -201,8 +220,13 @@ export default function Agenda() {
   // Las ordinarias que no van por la Semana de representación (2026-10-31) y si la regla rige.
   const [omitidas, setOmitidas] = useState<EventoAgenda[]>([])
   const [omitirEnSr, setOmitirEnSr] = useState(true)
+  // Y las del receso parlamentario (2026-12-21), con sus fechas en «Legislatura y receso».
+  const [omitirEnReceso, setOmitirEnReceso] = useState(true)
+  const [verLegislatura, setVerLegislatura] = useState(false)
   const [tareas, setTareas] = useState<Tarea[]>([])
   const [feriados, setFeriados] = useState<Record<string, Feriado[]>>({})
+  // Las fechas de la gestión pública (2026-12-21): tenues bajo el número del día. No van en la imagen ni en los avisos.
+  const [gestion, setGestion] = useState<Record<string, MarcaGestion[]>>({})
   const [cargando, setCargando] = useState(true)
   const [error, setError] = useState('')
   const [abierto, setAbierto] = useState<{ id: number; ocurrencia?: string | null } | null>(null)
@@ -253,10 +277,11 @@ export default function Agenda() {
     const mio = ++turno.current
     if (opciones?.silencioso !== true) setCargando(true)
     try {
-      const [ev, ts, fs, ds] = await Promise.all([
-        api<{ eventos: EventoAgenda[]; choques: Choque[]; propuestas?: EventoAgenda[]; por_confirmar?: number; omitidas?: EventoAgenda[]; ordinarias_en_sr?: { omitir: boolean } }>(`/api/agenda/eventos?desde=${desde}&hasta=${hasta}`, opciones?.fresca ? viva() : undefined),
+      const [ev, ts, fs, gs, ds] = await Promise.all([
+        api<{ eventos: EventoAgenda[]; choques: Choque[]; propuestas?: EventoAgenda[]; por_confirmar?: number; omitidas?: EventoAgenda[]; ordinarias_en_sr?: { omitir: boolean }; ordinarias_en_receso?: { omitir: boolean } }>(`/api/agenda/eventos?desde=${desde}&hasta=${hasta}`, opciones?.fresca ? viva() : undefined),
         api<{ tareas: Tarea[] }>('/api/tareas?vista=mias'),
         api<Feriado[]>(`/api/agenda/feriados?desde=${desde}&hasta=${hasta}`).catch(() => [] as Feriado[]),
+        api<MarcaGestion[]>(`/api/agenda/gestion-publica/fechas?desde=${desde}&hasta=${hasta}`).catch(() => [] as MarcaGestion[]),
         distritos.current ?? traerDistritos(),
       ])
       if (mio !== turno.current) return  // llegó después de una lectura más nueva
@@ -272,10 +297,14 @@ export default function Agenda() {
           (porDia[iso] ??= []).push({ fecha: iso, nombre: `Aniv. ${x.distrito}`, tipo: 'civica' }))
       }
       setFeriados(porDia)
+      const deGestion: Record<string, MarcaGestion[]> = {}
+      gs.forEach((m) => (deGestion[m.fecha] ??= []).push(m))
+      setGestion(deGestion)
       setEventos(ev.eventos)
       setChoques(ev.choques)
       setOmitidas(ev.omitidas ?? [])
       setOmitirEnSr(ev.ordinarias_en_sr?.omitir ?? true)
+      setOmitirEnReceso(ev.ordinarias_en_receso?.omitir ?? true)
       setPropuestas(ev.propuestas ?? [])
       setCuantasEsperan(ev.por_confirmar ?? 0)
       setTareas(ts.tareas.filter((t) => t.vence_fecha && t.vence_fecha >= desde && t.vence_fecha <= hasta))
@@ -384,16 +413,52 @@ export default function Agenda() {
         { n: eventos.length, texto: 'actividades', uno: 'actividad', siempre: !cargando },
         { n: tareas.length, texto: 'tareas con plazo', uno: 'tarea con plazo' },
       ]
-  const lineaEspera = (!ancho && (porConfirmar > 0 || enLista)) || (ancho && porConfirmar > 0 && listaOculta)
-  // Una actividad de hoy: su tarjeta rápida si está entre lo que se ve; si no, su ficha.
-  const abrirDeHoy = (e: EventoAgenda) => (visibles.some((x) => claveDe(x) === claveDe(e)) ? setTarjeta(claveDe(e)) : setAbierto({ id: e.id, ocurrencia: e.ocurrencia }))
+  const lineaEspera = (!ancho && (porConfirmar > 0 || enLista)) || (ancho && porConfirmar > 0 && ladoOculto)
+  // Una actividad de hoy abre SIEMPRE su tarjeta rápida (2026-12-16): la del calendario si está entre lo que se ve; si se
+  // mira otra semana, la misma tarjeta con las actividades del día (antes, el formulario).
+  const [tarjetaHoy, setTarjetaHoy] = useState<{ eventos: EventoAgenda[]; clave: string } | null>(null)
+  const abrirDeHoy = (e: EventoAgenda, delDia: EventoAgenda[]) => (visibles.some((x) => claveDe(x) === claveDe(e)) ? setTarjeta(claveDe(e)) : setTarjetaHoy({ eventos: delDia, clave: claveDe(e) }))
   const lista = (
-    <PorConfirmar alOcultar={ancho ? () => ocultarLista(true) : undefined} solicitudes={solicitudes} errorLectura={errorSolicitudes} filtros={filtros} alFiltrar={setFiltros} soloLectura={soloLectura}
+    <PorConfirmar alOcultar={ancho ? () => ocultarLado(true) : undefined} solicitudes={solicitudes} errorLectura={errorSolicitudes} filtros={filtros} alFiltrar={setFiltros} soloLectura={soloLectura}
       // Junto al calendario, solo lo de los días que se ven; en el celular la lista es una vista propia, con todo.
       dias={enLista ? undefined : [desde, hasta]} rotuloDias={(titulo.charAt(0).toUpperCase() + titulo.slice(1)).replace(/ de \d{4}$/, '')}
       alAbrir={(e) => setAbierto({ id: e.id })}
       // En el escritorio se queda en la vista que se está usando; desde la lista del celular, al calendario.
       alVerDia={(f) => ir(enLista ? { vista: 'dia', fecha: f } : { fecha: f })} />
+  )
+
+  const navegarDias = (
+    <NavegarDias vista={vista} vistas={VISTAS_MENU} titulo={titulo} etiqueta="Vista del calendario" sinTitulo
+      alMover={mover} alHoy={() => ir({ fecha: isoDia(new Date()) })} alVista={(v) => ir({ vista: v })} />
+  )
+  // El zoom del calendario: achicar, el tamaño (un toque lo vuelve al 100 %) y agrandar. En el celular la semana es una lista: no lleva.
+  const controlesZoom = conZoom && (
+    <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
+      <Tooltip title="Achicar el calendario"><span><IconButton size="small" aria-label="Achicar el calendario" disabled={zoom === ZOOMS[0]} onClick={() => pasoZoom(-1)}><ZoomOutIcon fontSize="small" /></IconButton></span></Tooltip>
+      <Tooltip title="Tamaño del calendario (un toque: 100 %)">
+        <ButtonBase onClick={() => ponerZoom(1)} aria-label={`Tamaño del calendario: ${Math.round(zoom * 100)} %`} sx={{ fontSize: 12, color: 'text.secondary', minWidth: 40, height: 28, borderRadius: 1, fontVariantNumeric: 'tabular-nums' }}>{Math.round(zoom * 100)} %</ButtonBase>
+      </Tooltip>
+      <Tooltip title="Agrandar el calendario"><span><IconButton size="small" aria-label="Agrandar el calendario" disabled={zoom === ZOOMS[ZOOMS.length - 1]} onClick={() => pasoZoom(1)}><ZoomInIcon fontSize="small" /></IconButton></span></Tooltip>
+    </Box>
+  )
+  const calendario = (llenar: boolean) => (
+    <Calendario
+      vista={vista}
+      fecha={fecha}
+      eventos={visibles}
+      tareas={tareas}
+      feriados={feriados}
+      gestion={gestion}
+      alAbrirEvento={(e) => setTarjeta(claveDe(e))}
+      alAbrirTarea={(t) => setTarea(t.id)}
+      alNuevo={(f, h) => !soloLectura && setNuevo({ fecha: f, hora: h })}
+      alIrADia={(f) => ir({ vista: 'dia', fecha: f })}
+      completas={completas}
+      zoom={zoom}
+      tarjeta={modoTarjeta}
+      alMover={soloLectura ? undefined : reprogramarArrastrada}
+      llenar={llenar}
+    />
   )
 
   return (
@@ -421,29 +486,29 @@ export default function Agenda() {
               mas={[
                 // La vista entera como imagen (2026-11-01): la semana, el mes, los tres días o el día que se está viendo.
                 !enLista && { etiqueta: 'Descargar como imagen', icono: <ImageOutlinedIcon fontSize="small" />, alPulsar: () => { descargarCalendario(imagen).catch((x) => setError(mensajeError(x))) } },
+                // Lo mismo en PDF (2026-12-21): como documento, el chat no lo comprime y se imprime en una hoja.
+                !enLista && { etiqueta: 'Descargar en PDF', icono: <PictureAsPdfOutlinedIcon fontSize="small" />, alPulsar: () => { descargarCalendario(imagen, 'pdf').catch((x) => setError(mensajeError(x))) } },
                 !enLista && { etiqueta: 'Copiar como imagen', icono: <ContentCopyIcon fontSize="small" />, alPulsar: () => { copiarCalendario(imagen).then(() => avisoBreve('Imagen copiada: péguela donde quiera enviarla.')).catch((x) => setError(mensajeError(x))) } },
                 // El ajuste a mano de las tarjetas con todo su texto (2026-12-13): quien prefiera la semana baja, la tiene.
                 !enLista && vista !== 'mes' && { etiqueta: completas ? 'Semana compacta (tarjetas bajas)' : 'Tarjetas con todo el texto', icono: completas ? <UnfoldLessIcon fontSize="small" /> : <UnfoldMoreIcon fontSize="small" />, alPulsar: () => ponerCompletas(!completas) },
                 // El interruptor del despacho (2026-12-14): mostrar u ocultar al equipo lo reservado, sin publicarlo.
                 !soloLectura && soportaReservadas && { etiqueta: reservadasVisibles ? 'Ocultar las reservadas al equipo' : 'Mostrar las reservadas al equipo', icono: reservadasVisibles ? <VisibilityOffOutlinedIcon fontSize="small" /> : <VisibilityOutlinedIcon fontSize="small" />, alPulsar: () => { void cambiarReservadasVisibles() } },
+                op?.legislatura !== undefined && { etiqueta: 'Legislatura y receso', icono: <AccountBalanceOutlinedIcon fontSize="small" />, alPulsar: () => setVerLegislatura(true) },
                 { etiqueta: 'Ver en otro calendario (ICS)', icono: <CalendarMonthOutlinedIcon fontSize="small" />, alPulsar: () => setSuscribir(true) },
                 !soloLectura && { etiqueta: 'Importar un .ics', icono: <UploadFileOutlinedIcon fontSize="small" />, alPulsar: () => setImportar(true) },
               ]}
             >
-              {!enLista && (
-                <NavegarDias vista={vista} vistas={VISTAS_MENU} titulo={titulo} etiqueta="Vista del calendario" sinTitulo
-                  alMover={mover} alHoy={() => ir({ fecha: isoDia(new Date()) })} alVista={(v) => ir({ vista: v })} />
-              )}
+              {!enLista && navegarDias}
             </BarraModulo>
           </Box>
         </FranjaTitulo>
         {/* Bajo la franja, más ligera: lo que espera confirmación (o la vuelta al calendario) y cómo se ve la rejilla. */}
-        {(lineaEspera || (!enLista && (vista !== 'mes' || conZoom))) && (
+        {(lineaEspera || !enLista) && (
         <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 1, rowGap: 0.5, mb: 1 }}>
         {lineaEspera && (
           <ButtonBase
-            onClick={() => (ancho ? ocultarLista(false) : ir({ vista: enLista ? 'tres' : 'por_confirmar' }))}
-            title={ancho ? 'Mostrar la lista junto al calendario' : undefined}
+            onClick={() => (ancho ? ocultarLado(false) : ir({ vista: enLista ? 'tres' : 'por_confirmar' }))}
+            title={ancho ? 'Mostrar el panel de hoy y por confirmar' : undefined}
             // Una línea, sin caja (2026-10-19): el punto dorado dice «por confirmar».
             sx={{ display: 'flex', flex: '1 1 220px', justifyContent: 'flex-start', alignItems: 'center', gap: 1, px: 0.5, py: 0.5, minHeight: 32, borderRadius: '10px', color: enLista ? 'text.secondary' : 'text.primary', '&:hover': { bgcolor: 'action.hover' } }}
           >
@@ -476,16 +541,14 @@ export default function Agenda() {
               </Menu>
             </>
           )}
-          {/* El zoom del calendario: achicar, el tamaño (un toque lo vuelve al 100 %) y agrandar. En el celular la semana es una lista: no lleva. */}
-          {!enLista && conZoom && (
-            <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
-              <Tooltip title="Achicar el calendario"><span><IconButton size="small" aria-label="Achicar el calendario" disabled={zoom === ZOOMS[0]} onClick={() => pasoZoom(-1)}><ZoomOutIcon fontSize="small" /></IconButton></span></Tooltip>
-              <Tooltip title="Tamaño del calendario (un toque: 100 %)">
-                <ButtonBase onClick={() => ponerZoom(1)} aria-label={`Tamaño del calendario: ${Math.round(zoom * 100)} %`} sx={{ fontSize: 12, color: 'text.secondary', minWidth: 40, height: 28, borderRadius: 1, fontVariantNumeric: 'tabular-nums' }}>{Math.round(zoom * 100)} %</ButtonBase>
-              </Tooltip>
-              <Tooltip title="Agrandar el calendario"><span><IconButton size="small" aria-label="Agrandar el calendario" disabled={zoom === ZOOMS[ZOOMS.length - 1]} onClick={() => pasoZoom(1)}><ZoomInIcon fontSize="small" /></IconButton></span></Tooltip>
-            </Box>
+          {!enLista && controlesZoom}
+          {!enLista && (
+            <Tooltip title="Solo el calendario, en una ventana flotante">
+              <IconButton size="small" aria-label="Solo el calendario" onClick={() => setSolo(true)}><OpenInFullIcon fontSize="small" /></IconButton>
+            </Tooltip>
           )}
+          {/* La columna recogida vuelve con la misma flecha, apuntando hacia donde vuelve. */}
+          {!enLista && ancho && ladoOculto && <PestanaPanel lado="derecha" flotante={false} rotulo="Mostrar el panel de hoy y por confirmar" alPulsar={() => ocultarLado(false)} sx={{ ml: 0.5 }} />}
         </Box>
         )}
         {!enLista && !ancho && <HoyEnTinta lateral={false} alVerDia={(f) => ir({ vista: 'dia', fecha: f })} alAbrirEvento={abrirDeHoy} />}
@@ -495,7 +558,7 @@ export default function Agenda() {
             {lista}
           </Box>
         ) : (
-          <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: ancho ? 'minmax(0, 1fr) 320px' : 'minmax(0, 1fr)', alignItems: 'start' }}>
+          <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: conLado ? 'minmax(0, 1fr) 320px' : 'minmax(0, 1fr)', alignItems: 'start' }}>
             <Box sx={{ minWidth: 0 }}>
 
               {cargando && <LinearProgress sx={{ mb: 1 }} />}
@@ -513,25 +576,13 @@ export default function Agenda() {
                 omitidas={omitidas}
                 reactivadas={eventos.filter((e) => e.semana)}
                 omitir={omitirEnSr}
+                omitirEnReceso={omitirEnReceso}
+                alLegislatura={op?.legislatura !== undefined ? () => setVerLegislatura(true) : undefined}
                 soloLectura={soloLectura}
                 alCambiar={() => void leer()}
                 sx={{ mb: 1, px: 0.5, py: 0.25, borderRadius: 1, width: 'auto' }}
               />
-              <Calendario
-                vista={vista}
-                fecha={fecha}
-                eventos={visibles}
-                tareas={tareas}
-                feriados={feriados}
-                alAbrirEvento={(e) => setTarjeta(claveDe(e))}
-                alAbrirTarea={(t) => setTarea(t.id)}
-                alNuevo={(f, h) => !soloLectura && setNuevo({ fecha: f, hora: h })}
-                alIrADia={(f) => ir({ vista: 'dia', fecha: f })}
-                completas={completas}
-                zoom={zoom}
-                tarjeta={modoTarjeta}
-                alMover={soloLectura ? undefined : reprogramarArrastrada}
-              />
+              {calendario(false)}
               {/* La leyenda (2026-12-13): solo los tipos que se ven en estos días, y cómo se lee cada estado. */}
               <Box sx={{ display: 'flex', flexWrap: 'wrap', columnGap: 1.5, rowGap: 0.5, mt: 1.5, px: 0.5, fontSize: 12, color: 'text.secondary' }}>
                 {Object.entries(NOMBRE_TIPO).filter(([k]) => visibles.some((e) => e.tipo === k)).map(([k, v]) => (
@@ -552,16 +603,33 @@ export default function Agenda() {
               </Box>
             </Box>
             {/* Al lado del calendario: el día de hoy en tinta y, debajo, lo que espera confirmación. */}
-            {ancho && (
+            {conLado && (
               <Box sx={{ position: 'sticky', top: 12, maxHeight: 'calc(100dvh - 120px)', overflowY: 'auto', display: 'grid', gap: 2, alignContent: 'start', scrollbarWidth: 'thin' }}>
-                <HoyEnTinta lateral alVerDia={(f) => ir({ vista: 'dia', fecha: f })} alAbrirEvento={abrirDeHoy} />
+                <HoyEnTinta lateral alVerDia={(f) => ir({ vista: 'dia', fecha: f })} alAbrirEvento={abrirDeHoy} alRecoger={alLado ? undefined : () => ocultarLado(true)} />
                 {alLado && lista}
               </Box>
             )}
           </Box>
         )}
       </Container>
+      <Dialog open={solo && !enLista} onClose={() => setSolo(false)} maxWidth={false} fullWidth aria-label="Solo el calendario"
+        PaperProps={{ sx: { height: { sm: 'calc(100dvh - 48px)' }, maxHeight: 'none', width: { sm: 'calc(100vw - 48px)' }, maxWidth: 'none', m: { sm: 3 } } }}>
+        <DialogTitle component="div" sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 1, rowGap: 0.5 }}>
+          <Typography component="h2" sx={{ m: 0, mr: 0.5, fontSize: 16, fontWeight: 600, whiteSpace: 'nowrap' }}>{titulo.charAt(0).toUpperCase() + titulo.slice(1)}</Typography>
+          {navegarDias}
+          <Box sx={{ flex: 1 }} />
+          {cargando && <Typography sx={{ fontSize: 12, color: 'text.secondary' }}>Actualizando…</Typography>}
+          {controlesZoom}
+        </DialogTitle>
+        {/* Las horas llenan el alto de la ventana (`llenar`); el mes, que no tiene horas, se desplaza entero. */}
+        <DialogContent sx={{ p: { xs: 1, sm: 1.5 }, display: 'flex', flexDirection: 'column', gap: 1, overflowY: vista === 'mes' ? 'auto' : 'hidden' }}>
+          {error && <Alert severity="error" sx={{ flexShrink: 0 }}>{error}</Alert>}
+          <Box sx={{ flex: vista === 'mes' ? 'none' : 1, minHeight: 0 }}>{calendario(vista !== 'mes')}</Box>
+        </DialogContent>
+      </Dialog>
       <TarjetaEvento eventos={visibles} clave={tarjeta} soloLectura={soloLectura} alCerrar={() => setTarjeta(null)} alIr={setTarjeta} alFormulario={(e) => { setTarjeta(null); setAbierto({ id: e.id, ocurrencia: e.ocurrencia }) }} />
+      <TarjetaEvento eventos={tarjetaHoy?.eventos ?? []} clave={tarjetaHoy?.clave ?? null} soloLectura={soloLectura} alCerrar={() => setTarjetaHoy(null)}
+        alIr={(c) => setTarjetaHoy((t) => (t && c ? { ...t, clave: c } : null))} alFormulario={(e) => { setTarjetaHoy(null); setAbierto({ id: e.id, ocurrencia: e.ocurrencia }) }} />
       <DialogoEvento abierto={abierto !== null} eventoId={abierto?.id} ocurrencia={abierto?.ocurrencia} alCerrar={() => setAbierto(null)} />
       <DialogoEvento
         abierto={nuevo !== null}
@@ -580,6 +648,7 @@ export default function Agenda() {
       <DialogoTarea abierto={tarea !== null} tareaId={tarea} alCerrar={() => setTarea(null)} />
       <DialogoImportar abierto={importar} que="ics" alCerrar={() => setImportar(false)} />
       <DialogoSuscripcion abierto={suscribir} alCerrar={() => setSuscribir(false)} />
+      <DialogoLegislatura abierto={verLegislatura} soloLectura={soloLectura} alCerrar={() => setVerLegislatura(false)} />
     </Marco>
   )
 }

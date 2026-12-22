@@ -169,16 +169,30 @@ class SesionRecordatorio:
     async def commit(self):
         self.commits += 1
 
+    async def get(self, *_a, **_k):
+        return None   # sin ajustes guardados
+
     async def execute(self, consulta):
         tabla = consulta.get_final_froms()[0].name
         filas = self.eventos if tabla == "agenda_eventos" else []
         return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: filas))
 
 
+def _sin_semanas(monkeypatch):
+    """La sesión de juguete no filtra por tipo: sin esto, la comisión pasaría por una Semana de representación."""
+    from minka import api_agenda
+
+    async def ninguna(*_a):
+        return {}
+
+    monkeypatch.setattr(api_agenda, "_dias_sr", ninguna)
+
+
 def test_el_recordatorio_de_otra_semana_va_sin_ordinal_ni_responsable(monkeypatch, lima):
     e = serie(recordatorios=None, recordatorio_minutos=None, recordatorios_avisados=[], recordatorio_avisado_en=None)
     # 11/11, 13:30 en Lima: la comisión de las 15:00 avisa 120 minutos antes.
     monkeypatch.setattr(reglas, "ahora_utc", lambda: datetime(2026, 11, 11, 18, 30, tzinfo=timezone.utc))
+    _sin_semanas(monkeypatch)
     s = SesionRecordatorio([e])
     assert asyncio.run(svc.recordatorios_eventos(s)) == 1
     del_bus = [x for x in s.agregados if getattr(x, "tipo", "") == "evento.recordatorio"]

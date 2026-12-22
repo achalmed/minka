@@ -517,6 +517,11 @@ async def recordatorios_eventos(sesion: AsyncSession) -> int:
             EventoAgenda.privado.is_(False),
         )
     )).scalars().all()
+    # Una ordinaria omitida (Semana de representación o receso) tampoco se recuerda: antes el calendario la quitaba y el
+    # recordatorio salía igual (2026-12-21).
+    from minka.api_agenda import reglas_ordinarias
+
+    ordinarias = await reglas_ordinarias(sesion, list(eventos), ahora - timedelta(hours=1), ahora + VENTANA_RECORDATORIOS)
     n = 0
     cambio = False
     for e in eventos:
@@ -529,6 +534,8 @@ async def recordatorios_eventos(sesion: AsyncSession) -> int:
                                            ahora + VENTANA_RECORDATORIOS, tz):
             if oc.estado_en(getattr(e, "ocurrencias", None) if e.recurrencia else None, inicio.astimezone(tz).date().isoformat(),
                             e.estado) != "confirmado":
+                continue
+            if ordinarias.de(e.id, e.tipo, e.recurrencia, inicio.astimezone(tz).date().isoformat(), e.titulo).omitir:
                 continue
             toca, claves = ar.recordatorio_que_toca(ar.momentos_de_aviso(inicio, e.todo_el_dia, e.tipo, lista, tz), inicio,
                                                      avisados, ahora)

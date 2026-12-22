@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import Box from '@mui/material/Box'
 import Switch from '@mui/material/Switch'
+import LockOutlinedIcon from '@mui/icons-material/LockOutlined'
 import { confirmar } from '@qillqa/tiqsi'
 import { avisoBreve } from './apoyo'
 import { avisarCambio, mensajeError } from './datos'
@@ -37,3 +38,14 @@ export default function InterruptorReserva({ e, alFallar }: { e: EventoAgenda; a
     </Box>
   )
 }
+
+/** La marca de lo reservado (2026-12-16, Edison: «un indicativo sutil en las tarjetas del calendario o la agenda, que
+ *  rápidamente y visualmente me pueda dar cuenta cuáles están reservadas, para que no se nos pase»): un candado pequeño en
+ *  tinta tenue junto al título. No compite con «por confirmar» (contorno y etiqueta) ni con el color del tipo: dice solo que
+ *  el equipo no la ve y que no se avisó. Quien lee con lector de pantalla lo oye en la etiqueta de la tarjeta. */
+export function MarcaReservada({ tamano = 13 }: { tamano?: number }) {
+  return <LockOutlinedIcon aria-hidden sx={{ fontSize: tamano, color: 'text.secondary', flexShrink: 0, verticalAlign: '-2px' }} />
+}
+
+/** La palabra para títulos y etiquetas accesibles. Pura. */
+export const reservadaTexto = (e: { privado?: boolean }, separador = ' · '): string => (e.privado ? `${separador}reservada` : '')

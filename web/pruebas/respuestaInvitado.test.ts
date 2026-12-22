@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 // `respuestaInvitado.ts` importa el anfitrión web (`@qillqa/tiqsi`), que aquí no existe: se prueba su parte pura.
 const fuente = readFileSync(new URL('../src/componentes/tareas/respuestaInvitado.ts', import.meta.url), 'utf8')
   .replace(/^import .*$/gm, '')
-  .concat('\nconst PALETA = { exito: "v", aviso: "a", error: "r" }; const api = () => null')
+  .concat('\nconst PALETA = { exito: "v", aviso: "a", error: "r", info: "i" }; const api = () => null')
 const { stripTypeScriptTypes } = await import('node:module')
 const m = await import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(fuente))}`)
 
@@ -28,4 +28,12 @@ test('el detalle dice cómo, cuándo y quién', () => {
   assert.equal(m.detalleRespuesta(r), 'Confirmó por WhatsApp el 15/12. Va el director. Lo anotó Ana')
   assert.equal(m.detalleRespuesta({ ...r, medio: 'documento', medio_texto: 'Documento', nota: '', origen: 'documento' }), 'Confirmó por documento el 15/12. Lo leyó el sistema del recibido')
   assert.equal(m.tonoRespuesta('cancela'), 'r')
+})
+test('no confirmó, vamos igual (2026-12-16)', () => {
+  assert.equal(m.textoAsistencia(a({ invitados: 2, va_igual: 2, sin_respuesta: 0, decidido: true })), '2 sin confirmar, vamos igual')
+  assert.equal(m.textoAsistencia(a({ invitados: 2, confirma: 1, va_igual: 1, sin_respuesta: 0, decidido: true })), '1 confirmó · 1 sin confirmar, vamos igual')
+  assert.equal(m.textoAsistencia(a({ invitados: 1, va_igual: 1, sin_respuesta: 0, decidido: true })), 'No confirmó, vamos igual')
+  assert.equal(m.textoAsistencia(a({ invitados: 3, va_igual: 1, sin_respuesta: 2 })), '0 de 3 confirmaron · 1 sin confirmar, vamos igual · 2 sin respuesta')
+  const r = { estado: 'va_igual', medio: 'otro', fecha: '2026-12-16', nota: 'La reunión sigue en pie', origen: 'manual', texto: 'No confirmó, vamos igual', medio_texto: 'Otro medio', por_nombre: 'Edison' }
+  assert.equal(m.detalleRespuesta(r), 'No confirmó, vamos igual. La reunión sigue en pie. Lo anotó Edison')
 })

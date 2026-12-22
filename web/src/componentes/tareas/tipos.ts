@@ -36,7 +36,7 @@ export interface SituacionVinculo {
 
 /** Lo que respondió un invitado a la actividad (2026-12-15; minka/respuestas.py). */
 export interface RespuestaInvitado {
-  estado: 'confirma' | 'reprograma' | 'cancela'
+  estado: 'confirma' | 'va_igual' | 'reprograma' | 'cancela'
   medio: string
   fecha: string
   nota: string
@@ -62,10 +62,14 @@ export interface Vinculo {
 export interface Asistencia {
   invitados: number
   confirma: number
+  /** «No confirmó, vamos igual» (2026-12-16). */
+  va_igual?: number
   reprograma: number
   cancela: number
   sin_respuesta: number
   todos: boolean
+  /** Ninguno por resolver (confirmó o se va igual): la actividad se confirma. */
+  decidido?: boolean
 }
 
 export interface PuntoLista {
@@ -238,9 +242,10 @@ export interface EventoAgenda {
   ocurrencia?: string
   serie_inicio?: string
   choque?: boolean
-  /** Una sesión ordinaria en un día de la Semana de representación (2026-10-31): el rótulo de la semana. En
-   *  `eventos`, la que sí se realiza (reactivada o con la regla apagada); en `omitidas`, la que no va. */
+  /** Una sesión ordinaria en la Semana de representación (2026-10-31) o en el receso (2026-12-21): su rótulo y cuál de
+   *  los dos. En `eventos`, la que sí se realiza (reactivada o con la regla apagada); en `omitidas`, la que no va. */
   semana?: string
+  motivo?: 'semana' | 'receso'
   /** Minutos antes del inicio; null = por omisión del tipo; 0 = sin recordatorio. */
   recordatorio_minutos?: number | null
   /** Los que valen (2026-11-09): minutos antes (0 = a la hora); [] = ninguno; null = los del tipo. */
@@ -271,6 +276,8 @@ export interface OpcionesAgenda {
   puede_escribir: boolean
   // El interruptor del despacho (2026-12-14): si las reservadas se ven en el calendario para todo el equipo.
   reservadas_visibles?: boolean
+  /** Cómo está el Congreso hoy (2026-12-21); ausente en una API sin reiniciar. */
+  legislatura?: { fase: 'legislatura' | 'ampliacion' | 'receso'; texto: string; hasta: string | null }
 }
 
 /** «En espera» se llama por lo que es desde el 2026-11-09 (ningún flujo automático la usa): algo que depende de otro. */

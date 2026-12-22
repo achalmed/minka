@@ -313,6 +313,8 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
   const puedeReemplazar = Boolean(evento && !evento.recurrencia && !['cancelado', 'realizado', 'descartado'].includes(evento.estado)
     && !docsEvento?.reemplazo.reemplazado_por)
 
+  // ¿Alguien eligió el tipo (a mano, al pegar o al abrir con uno)? Entonces la Semana ya no lo cambia.
+  const tipoElegido = useRef(false)
   useEffect(() => {
     if (!abierto) return
     setError('')
@@ -328,8 +330,25 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
       const base = nuevo(inicial?.fecha ?? isoDia(new Date()), inicial?.hora ?? '09:00')
       setB({ ...base, vinculos: inicial?.vinculos ?? [], titulo: inicial?.titulo ?? '', tipo: inicial?.tipo ?? base.tipo })
     }
+    tipoElegido.current = Boolean(idActual || inicial?.tipo)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [abierto, idActual])
+
+  // Dentro de la Semana de representación, lo nuevo nace de ese tipo (2026-12-16, Edison: «cuando estamos en semana de
+  // representación, en el tipo poner predeterminada la semana de representación, solo cuando estamos dentro»). Lo decide
+  // la fecha elegida, no la de hoy, y solo mientras nadie eligió el tipo a mano. Sin respuesta de la API, queda el de siempre.
+  useEffect(() => {
+    if (!abierto || idActual || tipoElegido.current || !/^\d{4}-\d{2}-\d{2}$/.test(b.fecha)) return
+    let vigente = true
+    api<{ semana: string }>(`/api/agenda/semana?fecha=${b.fecha}`)
+      .then((r) => {
+        if (!vigente || tipoElegido.current) return
+        const tipo = r.semana ? 'semana_representacion' : 'despacho'
+        setB((x) => (x.tipo === tipo || !['despacho', 'semana_representacion'].includes(x.tipo) ? x : { ...x, tipo }))
+      })
+      .catch(() => {})
+    return () => { vigente = false }
+  }, [abierto, idActual, b.fecha])
 
   const parecido = useParecido('/api/agenda/parecido', abierto && !idActual && b.titulo.trim().length >= 6 && b.fecha
     ? { titulo: b.titulo.trim(), inicio: `${b.fecha}T${b.todo_el_dia ? '00:00' : b.hora || '00:00'}:00`, todo_el_dia: b.todo_el_dia }
@@ -574,7 +593,7 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
         {/* Cuatro columnas solo desde md: entre 600 y 900 px cada una quedaba en ~120 px y cortaba la fecha («11/05/20») y
             la hora bajo su icono (2026-11-14). */}
         <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', md: 'repeat(4, minmax(0, 1fr))' } }}>
-          <TextField select label="Tipo" value={b.tipo} onChange={(e) => poner('tipo', e.target.value)} disabled={soloLectura}>
+          <TextField select label="Tipo" value={b.tipo} onChange={(e) => { tipoElegido.current = true; poner('tipo', e.target.value) }} disabled={soloLectura}>
             {(op?.tipos ?? []).map((t) => <MenuItem key={t.clave} value={t.clave}>{t.nombre}</MenuItem>)}
           </TextField>
           {fechaSerie ? (
@@ -803,7 +822,7 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
       </DialogActions>
       {/* El prompt sobre la ficha abierta: compara con lo que se ve y vuelca lo marcado; guardar es del botón. */}
       <PegarEnFicha abierto={pegarEnFicha} cuerpo={cuerpo(b)} alCerrar={() => setPegarEnFicha(false)}
-        alAplicar={(v) => setB((x) => conValores(x, v))} />
+        alAplicar={(v) => { if (typeof v.tipo === 'string') tipoElegido.current = true; setB((x) => conValores(x, v)) }} />
       {idActual && (
         <DocumentosAlDia abierto={alDia} eventoId={idActual} avisarInicial={avisarAlDia ?? !b.privado}
           evento={{ titulo: b.titulo, fecha: b.fecha, hora: b.todo_el_dia ? '' : b.hora, lugar: b.lugar }}

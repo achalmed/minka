@@ -47,6 +47,7 @@ import { documentoBreve, porDia, rotuloDia, tocaDias } from './porConfirmarPorDi
 import { horaDe, isoDia } from './calendario'
 import type { EventoAgenda } from './tipos'
 import { tituloAgenda } from './rotuloAgenda'
+import { MarcaReservada } from './InterruptorReserva'
 
 /** Con el dedo, la casilla se toca en 44 px aunque se vea pequeña. */
 const TOQUE = { '@media (pointer: coarse)': { '& input': { width: 44, height: 44, top: -10, left: -10 } } }
@@ -109,7 +110,10 @@ function Solicitud({ e, alAbrir, soloLectura, descartada, marcada, alMarcar, alV
             <Box component="span" sx={{ px: 0.75, borderRadius: 1, bgcolor: PALETA.superficieMedia, color: 'text.primary', fontSize: 13, fontWeight: 700, lineHeight: '20px', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{horario(e)}</Box>
             {e.pasado && <Typography variant="caption" sx={{ color: PALETA.error }}>ya pasó</Typography>}
           </Box>
-          <Typography sx={{ fontSize: 14, fontWeight: 600, lineHeight: 1.35, overflowWrap: 'anywhere' }}>{tituloAgenda(e.titulo)}</Typography>
+          <Typography sx={{ fontSize: 14, fontWeight: 600, lineHeight: 1.35, overflowWrap: 'anywhere' }}>
+            {e.privado && <Box component="span" title="Reservada: el equipo no la ve y no se avisó" sx={{ mr: 0.5 }}><MarcaReservada tamano={14} /></Box>}
+            {tituloAgenda(e.titulo)}
+          </Typography>
           {e.lugar && <Renglon icono={<PlaceOutlinedIcon sx={{ fontSize: 14 }} />} texto={e.lugar} lineas={2} />}
           {origen && <Renglon icono={<DescriptionOutlinedIcon sx={{ fontSize: 14 }} />} texto={documentoBreve(origen)} completo={origen} />}
           <LineaChoque e={e} />
@@ -141,7 +145,7 @@ export default function PorConfirmar({ solicitudes, errorLectura, filtros, alFil
   dias?: [string, string]
   /** Cómo se llaman esos días: «24 – 26 de noviembre de 2026». */
   rotuloDias?: string
-  /** Junto al calendario: recoge la lista (la página la devuelve). */
+  /** Junto al calendario: recoge la columna entera, el día de hoy incluido (la página la devuelve). */
   alOcultar?: () => void
 }) {
   const [descartadas, setDescartadas] = useState(false)
@@ -217,7 +221,7 @@ export default function PorConfirmar({ solicitudes, errorLectura, filtros, alFil
           </Button>
         )}
         {alOcultar && (
-          <BotonRecoger lado="derecha" rotulo="Ocultar la lista de por confirmar" alPulsar={alOcultar} sx={{ mr: -0.75 }} />
+          <BotonRecoger lado="derecha" rotulo="Ocultar el panel de hoy y por confirmar" alPulsar={alOcultar} sx={{ mr: -0.75 }} />
         )}
       </Box>
       {nMarcadas > 0 && (

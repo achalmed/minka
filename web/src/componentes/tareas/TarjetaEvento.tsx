@@ -182,8 +182,8 @@ export default function TarjetaEvento({ eventos, clave, alCerrar, alIr, alFormul
           {detalle?.origen && <Fila icono={<NotesOutlinedIcon fontSize="small" />} texto={<OrigenDetectado origen={detalle.origen} cita={detalle.cita} />} />}
           {detalle?.texto && <Fila icono={<NotesOutlinedIcon fontSize="small" sx={{ visibility: detalle.origen ? 'hidden' : 'visible' }} />} texto={<TextoRecogido texto={detalle.texto} />} />}
           {textoAsistencia(e.asistencia) && (
-            <Fila icono={<HowToRegOutlinedIcon fontSize="small" sx={{ color: e.asistencia?.todos ? PALETA.exito : undefined }} />}
-              texto={<Box component="span" sx={{ color: e.asistencia?.todos ? PALETA.exito : 'text.primary', fontWeight: 600 }}>{textoAsistencia(e.asistencia)}</Box>} />
+            <Fila icono={<HowToRegOutlinedIcon fontSize="small" sx={{ color: e.asistencia?.todos || e.asistencia?.decidido ? PALETA.exito : undefined }} />}
+              texto={<Box component="span" sx={{ color: e.asistencia?.todos || e.asistencia?.decidido ? PALETA.exito : 'text.primary', fontWeight: 600 }}>{textoAsistencia(e.asistencia)}</Box>} />
           )}
           {(e.vinculos?.length ?? 0) > 0 && <Fila icono={<LinkOutlinedIcon fontSize="small" />} texto={<Vinculados vinculos={e.vinculos} alVer={setLeyendo} viendo={leyendo} evento={soloLectura ? undefined : e.id} alFallar={(t) => avisar(t)} />} />}
           {/* ¿Su aviso sigue en el grupo de Telegram? (2026-12-07, tras el borrado en lote desde Telegram Desktop): una

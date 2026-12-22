@@ -174,6 +174,92 @@ def tipo_de(frase: str) -> str:
     return "externa"
 
 
+def tipo_en_su_fecha(tipo: str, semana: str) -> str:
+    """Lo externo que cae dentro de una Semana de representación ES de la Semana (2026-12-16, Edison: «esta agenda está
+    dentro de la semana de representación y no debió marcar como reunión externa»): el diputado está en la región y la
+    actividad va al tema de la Semana. El pleno, la comisión y lo de la entidad no cambian. `semana`: el rótulo de la
+    Semana en que cae la fecha ('' si ninguna; `semana_de`). Pura."""
+    return "semana_representacion" if tipo == "externa" and semana else tipo
+
+
+async def semana_de(sesion, dia: date) -> str:
+    """El rótulo de la Semana de representación en que cae `dia` ('' si ninguna): los periodos de la Semana
+    («semanas.v1», lunes a viernes) y la actividad de TODO EL DÍA de tipo «Semana de representación» que la marca en la
+    Agenda. Una reunión suelta de ese tipo no marca su día: el sábado 19 no es de la Semana aunque una reunión de ese
+    sábado se haya cargado así (2026-12-16)."""
+    from sqlalchemy import and_, or_, select
+    from tiqsi.modulo import opcional
+
+    from minka import agenda_reglas as ar
+    from minka.modelos import EventoAgenda
+
+    semanas: list[dict] = []
+    try:
+        sem = opcional("semanas.v1")
+        if sem is not None and "periodos" in dir(sem):
+            for s in await sem.periodos(dia.isoformat(), dia.isoformat()):
+                semanas.append({"inicio": s.get("inicio"), "fin": s.get("fin"),
+                                "rotulo": f"Semana de representación {s.get('codigo') or ''}".strip()})
+    except Exception:   # sin anfitrión (Minka sola) o la Semana no responde: queda lo de la Agenda
+        log.debug("Sin «semanas.v1» al ver si el %s es de la Semana.", dia, exc_info=True)
+    desde = datetime.combine(dia, time(0, 0), ZONA)
+    hasta = desde + timedelta(days=1)
+    for e in (await sesion.execute(select(EventoAgenda).where(and_(
+        EventoAgenda.tipo == "semana_representacion", EventoAgenda.todo_el_dia.is_(True),
+        EventoAgenda.estado.notin_(ar.INACTIVOS), EventoAgenda.inicio < hasta,
+        or_(EventoAgenda.fin >= desde, and_(EventoAgenda.fin.is_(None), EventoAgenda.inicio >= desde)),
+    )))).scalars().all():
+        semanas.append({"inicio": e.inicio.astimezone(ZONA).date().isoformat(),
+                        "fin": (e.fin or e.inicio).astimezone(ZONA).date().isoformat(), "rotulo": e.titulo})
+    return ar.dias_de_semanas(semanas, dia, dia).get(dia.isoformat(), "")
+
+
+# --- Con quién (2026-12-16, el diputado: «no poner mensajes como estos donde no se dice nada de con quién es la reunión
+# ni de qué se tratará»). «Visita de trabajo (OF-0272)» salió así al grupo: el oficio no tenía institución en su campo,
+# solo el cargo del destinatario («Director General del Instituto … «San Miguel»»), que ya la nombra.
+
+_ENTIDAD_EN_CARGO = re.compile(r"\b(?:del|de la|de los|de las)\s+(?=[A-ZÁÉÍÓÚÑ«\"])")
+_ENTIDAD_EN_CARGO_DE = re.compile(r"\bde\s+(?=[A-ZÁÉÍÓÚÑ«\"])")
+
+
+def entidad_de_cargo(cargo: str) -> str:
+    """La entidad que nombra un cargo: «Director General del Instituto … «San Miguel»» → «Instituto … «San Miguel»»;
+    «Gerente General de SEDA Ayacucho» → «SEDA Ayacucho». Sin entidad reconocible, ''. Pura."""
+    c = re.sub(r"\s+", " ", cargo or "").strip()
+    m = _ENTIDAD_EN_CARGO.search(c) or _ENTIDAD_EN_CARGO_DE.search(c)
+    return c[m.end():].strip(" .,;") if m else ""
+
+
+def con_quien(ficha: dict) -> str:
+    """Con quién es lo que anuncia el documento: su institución destinataria; si el campo está vacío, la entidad que
+    nombra el cargo del destinatario; si tampoco, el nombre del destinatario. Pura."""
+    return (str(ficha.get("destinatario_institucion") or "").strip()
+            or entidad_de_cargo(str(ficha.get("destinatario_cargo") or ""))
+            or str(ficha.get("destinatario_nombre") or "").strip())
+
+
+def nombre_con_quien(nombre: str, quien: str) -> str:
+    """«Visita de trabajo: Instituto … «San Miguel»»; sin con quién, el nombre solo. Pura."""
+    return f"{nombre}: {quien}" if quien and _sin_tildes(quien) not in _sin_tildes(nombre) else nombre
+
+
+_DETECTADO_BLOQUE = re.compile(r"^Detectado en (?:.+?): «[\s\S]*?»[ \t]*(?:\n|$)")
+_REVISELO = re.compile(r"^Revíselo y confírmelo o bórrelo\.?\s*$")
+
+
+def descripcion_publica(descripcion: str) -> str:
+    """La descripción para lo que se comparte (el aviso del grupo, la imagen de la tarjeta): sin la frase del documento
+    que la originó («Detectado en OF-0272: «…»») ni «Revíselo y confírmelo o bórrelo.», que son del trabajo interno; el
+    asunto del documento queda como «Tema: …» y lo que alguien escribió, igual. La pantalla lo resuelve igual
+    (`detalleBreve`, web). Pura."""
+    original = (descripcion or "").lstrip()
+    d = _DETECTADO_BLOQUE.sub("", original, count=1)
+    if d != original:
+        # El asunto del documento dice de qué se tratará (2026-12-16, el diputado: «ni de qué se tratará»).
+        d = _LINEA_ASUNTO.sub(lambda m: "Tema: " + m.group(0)[len("Asunto: "):], d, count=1)
+    return "\n".join(linea for linea in d.split("\n") if not _REVISELO.match(linea.strip())).strip()
+
+
 INACTIVOS_DETECCION = ("cancelado", "descartado", "suspendido")
 
 
@@ -284,6 +370,15 @@ def normalizar_nombre(nombre: str) -> str:
     return re.sub(r"\s+", " ", _sin_tildes(_PARENTESIS.sub(r"\1", nombre or ""))).strip()
 
 
+def nombre_base(nombre: str) -> str:
+    """El nombre normalizado sin «: con quién» cuando lo de antes es el nombre de un evento detectado: «Reunión de
+    trabajo: SEDA (OF-1)» y «Reunión de trabajo: SUNASS (OF-2)», a la misma hora, son dos invitaciones a la MISMA reunión
+    (2026-12-16). Un título escrito por una persona («Huanta: unidad ejecutora…») queda entero. Pura."""
+    n = normalizar_nombre(nombre)
+    base = n.split(":", 1)[0].strip()
+    return base if ":" in n and _EVENTO.fullmatch(base) else n
+
+
 def plan_fusion(filas: list[dict]) -> list[tuple[int, list[int]]]:
     """Qué eventos detectados son la MISMA actividad y en cuál se juntan. Cada fila:
     {id, origen ('doc:12'), vivo (el documento existe), clave ('2026-10-16T09:00' o '…Tdia'),
@@ -316,7 +411,7 @@ def plan_fusion(filas: list[dict]) -> list[tuple[int, list[int]]]:
             unir(por_dia[k], f["id"])
         else:
             por_dia[k] = f["id"]
-        por_actividad.setdefault((f["clave"], normalizar_nombre(f["nombre"])), []).append(f)
+        por_actividad.setdefault((f["clave"], nombre_base(f["nombre"])), []).append(f)
     for (clave, _), grupo in por_actividad.items():
         if len(grupo) < 2:
             continue
@@ -376,7 +471,7 @@ async def _actividad_de_otro(sesion, origen: str, d: "Detectado"):
         EventoAgenda.origen == "detectado", EventoAgenda.externo_id.like(f"%:{d.clave}"),
         EventoAgenda.estado != "cancelado",
     ))).scalars().all():
-        if origen_de(e.externo_id) != origen and normalizar_nombre(e.titulo) == normalizar_nombre(d.nombre):
+        if origen_de(e.externo_id) != origen and nombre_base(e.titulo) == nombre_base(d.nombre):
             return e
     return None
 
@@ -420,7 +515,7 @@ async def recomponer_de_documento(sesion, ficha: dict) -> int:
     for e in await _vinculados(sesion, origen):
         if origen_de(e.externo_id) != origen:
             continue  # fusionado con otro documento: lleva la etiqueta de aquel
-        if recomponer_evento(e, corto, ficha["asunto_campo"], ficha["destinatario_institucion"]):
+        if recomponer_evento(e, corto, ficha["asunto_campo"], con_quien(ficha)):
             n += 1
     return n
 
@@ -494,11 +589,12 @@ async def sincronizar_documento(sesion, ficha: dict, usuario) -> int:
             continue
         if await _ya_agendado(sesion, d):
             continue
+        quien = con_quien(ficha)
         e = EventoAgenda(
-            titulo=titulo_detectado(d.nombre, corto),
+            titulo=titulo_detectado(nombre_con_quien(d.nombre, quien), corto),
             descripcion=f"Detectado en {corto}: «{d.frase}»\nAsunto: {ficha['asunto_campo']}\nRevíselo y confírmelo o bórrelo.",
-            tipo=tipo_de(d.frase), estado="propuesto", inicio=inicio, fin=fin, todo_el_dia=d.hora is None,
-            lugar=ficha["destinatario_institucion"][:300], origen="detectado", externo_id=externo,
+            tipo=tipo_en_su_fecha(tipo_de(d.frase), await semana_de(sesion, d.fecha)), estado="propuesto", inicio=inicio,
+            fin=fin, todo_el_dia=d.hora is None, lugar=quien[:300], origen="detectado", externo_id=externo,
             creado_por=usuario.id if usuario else None, excepciones=[],
         )
         sesion.add(e)
@@ -746,11 +842,11 @@ async def proponer_de_entrada(sesion, entrada, usuario) -> int:
         inicio = datetime.combine(d.fecha, d.hora or time(0, 0), ZONA)
         fin = (datetime.combine(d.fecha, d.hora_fin, ZONA) if d.hora_fin else inicio + timedelta(hours=1)) if d.hora else inicio
         e = EventoAgenda(
-            titulo=f"{d.nombre}"[:300],
+            titulo=nombre_con_quien(d.nombre, str(entrada.get("remitente") or "").strip())[:300],
             descripcion=f"Detectado en el recibido {entrada['documento'] or entrada['std_numero'] or entrada['id']}: «{d.frase}»\n"
                         f"Remitente: {entrada['remitente']}\nAsunto: {entrada['asunto']}\nRevíselo y confírmelo o bórrelo.",
-            tipo=tipo_de(d.frase), estado="propuesto", inicio=inicio, fin=fin, todo_el_dia=d.hora is None,
-            lugar="", origen="detectado", externo_id=externo,
+            tipo=tipo_en_su_fecha(tipo_de(d.frase), await semana_de(sesion, d.fecha)), estado="propuesto", inicio=inicio,
+            fin=fin, todo_el_dia=d.hora is None, lugar="", origen="detectado", externo_id=externo,
             creado_por=usuario.id if usuario else None, excepciones=[],
         )
         sesion.add(e)
