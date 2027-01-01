@@ -56,7 +56,7 @@ import LibraryAddCheckOutlinedIcon from '@mui/icons-material/LibraryAddCheckOutl
 import UploadFileOutlinedIcon from '@mui/icons-material/UploadFileOutlined'
 import PlaylistAddIcon from '@mui/icons-material/PlaylistAdd'
 import ChecklistOutlinedIcon from '@mui/icons-material/ChecklistOutlined'
-import { api, Marco, PALETA, BarraModulo, ElegirEntrada, hay, pedirTexto, Cuenta, entrada, sinMovimiento, FICHA, FranjaTitulo, TarjetaTinta, Tesela, CapsulaCifra, VacioFicha, caben, type ParteContexto } from '@qillqa/tiqsi'
+import { api, Marco, PALETA, BarraModulo, ElegirEntrada, hay, pedirTexto, Cuenta, entrada, sinMovimiento, FICHA, FranjaTitulo, useCabeceraRecogida, TarjetaTinta, Tesela, CapsulaCifra, VacioFicha, caben, type ParteContexto } from '@qillqa/tiqsi'
 import { Segmentado } from '@qillqa/tiqsi/estilo'
 import AltaRapida, { AltasEnEspera } from '../componentes/tareas/AltaRapida'
 import FilaTarea from '../componentes/tareas/FilaTarea'
@@ -388,6 +388,7 @@ export default function Tareas() {
   }
   // La tarjeta rápida (2026-11-24): tocar una tarea del Tablero o la Matriz la abre; el formulario, desde ella.
   const [tarjeta, setTarjeta] = useState<number | null>(null)
+  const [cabeceraRecogida] = useCabeceraRecogida()
   const [solicitud, setSolicitud] = useState<string | null>(null)
   const enTablero = useMemo(() => filtrarClase(visibles.filter((t) => t.estado !== 'cancelada'), clase), [visibles, clase])
   const enOrden = useMemo(() => {
@@ -502,9 +503,9 @@ export default function Tareas() {
                 <Button ref={refNueva} variant="contained" startIcon={<AddIcon />} onClick={(e) => { setInicialNueva(entidad ? { vinculos: vinculoEntidad } : lista ? { lista_id: lista.id } : {}); setAnclaNueva(e.currentTarget) }}>Nueva tarea</Button>
               )}
               mas={soloLectura ? [] : [
-                { etiqueta: 'Desde una plantilla', icono: <LibraryAddCheckOutlinedIcon fontSize="small" />, alPulsar: () => setPlantilla(true) },
+                !hay('ElegirEntrada') && { etiqueta: 'Desde una plantilla', icono: <LibraryAddCheckOutlinedIcon fontSize="small" />, alPulsar: () => setPlantilla(true) },
                 { etiqueta: 'Nueva lista', icono: <PlaylistAddIcon fontSize="small" />, alPulsar: () => void nuevaLista() },
-                { etiqueta: 'Importar de Super Productivity', icono: <UploadFileOutlinedIcon fontSize="small" />, alPulsar: () => setImportar(true) },
+                !hay('ElegirEntrada') && { etiqueta: 'Importar de Super Productivity', icono: <UploadFileOutlinedIcon fontSize="small" />, alPulsar: () => setImportar(true) },
               ]}
             >
               {vista === 'mias' && !buscando && !q && (
@@ -540,7 +541,7 @@ export default function Tareas() {
         </FranjaTitulo>
         {/* Bajo la franja, más ligera: el alta rápida (ocupa lo que quede) y, donde se mira al equipo, de quién y de qué lista. */}
         {vista !== 'hoy' && (
-          <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 1.5, '&:empty': { display: 'none' } }}>
+          <Box sx={{ display: cabeceraRecogida ? 'none' : 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 1.5, '&:empty': { display: 'none' } }}>
             {!soloLectura && vista !== 'hechas' && (
               <Box sx={{ flex: { xs: '1 1 100%', sm: '1 1 300px' }, minWidth: 0 }}>
                 <AltaRapida listaId={listaId} vinculos={entidad ? [entidad] : []} />
@@ -611,7 +612,7 @@ export default function Tareas() {
               </Box>
             )}
             {conDias && (
-              <Box sx={{ display: 'flex', mb: 1.5 }}>
+              <Box sx={{ display: cabeceraRecogida ? 'none' : 'flex', mb: 1.5 }}>
                 <NavegarDias<DiasTareas>
                   vista={dias} vistas={DIAS_MENU} etiqueta="Días que se ven" sinFechas={!recorta}
                   titulo={dias === 'todas' ? 'Todas las fechas' : !recorta ? (q.trim() ? 'Lo que se busca, de todas las fechas' : 'De todas las fechas') : tituloDe(dias as VistaDias, fecha)}
@@ -628,7 +629,7 @@ export default function Tareas() {
               </Box>
             )}
             {conProcedencia && (
-              <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 1.5 }}>
+              <Box sx={{ display: cabeceraRecogida ? 'none' : 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 1.5 }}>
                 <Segmentado<FiltroProcedencia>
                   etiqueta="Quién creó las tareas"
                   valor={procedencia}
@@ -698,6 +699,10 @@ export default function Tareas() {
         tipo="plan-de-tareas"
         alManual={() => setNueva(inicialNueva)}
         alPrompt={() => setPegar({ texto: '', vinculo: inicialNueva.vinculos?.[0]?.id ?? '' })}
+        otras={[
+          { titulo: 'Desde una plantilla', ayuda: 'Las tareas de un trámite conocido, con sus fechas.', icono: <LibraryAddCheckOutlinedIcon />, alElegir: () => setPlantilla(true) },
+          { titulo: 'Importar un archivo', ayuda: 'Lo exportado de Super Productivity.', icono: <UploadFileOutlinedIcon />, alElegir: () => setImportar(true) },
+        ]}
       />
       <DialogoPegarTareas
         abierto={pegar !== null}

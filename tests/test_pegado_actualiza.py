@@ -4,6 +4,8 @@ Antes, la misma citación pegada dos veces solo se vinculaba: la hora nueva, la 
 quiénes entran se perdían. `cambios_de_pegado` dice qué cambiaría, fila por fila, y `cuerpo_de_evento`
 arma el cuerpo con que se vuelve a guardar (el PUT reenvía TODO: lo que no viaja se borra).
 """
+from datetime import datetime
+
 from minka import agenda_reglas as ar
 
 
@@ -122,3 +124,95 @@ def test_las_notas_se_anaden_sin_borrar_de_donde_salio():
     # Sin notas previas se ponen tal cual.
     solo = valores_de(ar.cambios_de_pegado(evento_guardado(descripcion=""), pegado(descripcion="Convoca: el GORE")), "descripcion")
     assert solo["descripcion"] == "Convoca: el GORE"
+
+
+# --- el periodo de varios días (2026-12-31, la Semana de representación de enero de 2027 quedó en un solo día) --------
+
+def test_un_periodo_sin_horas_conserva_su_ultimo_dia():
+    # Tal como lo devolvió la IA: el fin llega sin hora y antes se descartaba.
+    assert ar.momentos_de_pegado({"inicio": "2027-01-25", "fin": "2027-01-29", "todo_el_dia": True}) == (
+        "2027-01-25T00:00:00", "2027-01-29T00:00:00", True, [])
+    # Un solo día no lleva fin.
+    assert ar.momentos_de_pegado({"inicio": "2027-01-25", "fin": "2027-01-25"})[1] is None
+    # «Todo el día» con horas de más: valen los días.
+    assert ar.momentos_de_pegado({"inicio": "2027-01-25T08:00:00", "fin": "2027-01-29T18:00:00", "todo_el_dia": True})[:3] == (
+        "2027-01-25T00:00:00", "2027-01-29T00:00:00", True)
+
+
+def test_las_horas_de_una_reunion_siguen_igual():
+    assert ar.momentos_de_pegado({"inicio": "2026-12-10T10:00:00", "fin": "2026-12-10T12:00:00"}) == (
+        "2026-12-10T10:00:00", "2026-12-10T12:00:00", False, [])
+    assert ar.momentos_de_pegado({"inicio": "2026-12-10T10:00:00", "fin": "2026-12-10"}) == ("2026-12-10T10:00:00", None, False, [])
+
+
+def test_lo_que_no_se_puede_usar_se_dice():
+    inicio, fin, todo, avisos = ar.momentos_de_pegado({"inicio": "2027-01-25", "fin": "2027-01-20"})
+    assert (fin, todo) == (None, True) and "anterior" in avisos[0]
+    # Varios días con hora de inicio y sin hora de fin: un periodo; la hora no se inventa.
+    inicio, fin, todo, avisos = ar.momentos_de_pegado({"inicio": "2027-01-25T08:00:00", "fin": "2027-01-29"})
+    assert (inicio, fin, todo) == ("2027-01-25T00:00:00", "2027-01-29T00:00:00", True) and "08:00" in avisos[0]
+
+
+def semana(**c):
+    return evento_guardado(titulo="Semana", tipo="semana_representacion", inicio="2027-01-25T00:00:00-05:00", fin=None, todo_el_dia=True, **c)
+
+
+def test_volver_a_pegar_alarga_lo_que_quedo_en_un_dia():
+    cambios = ar.cambios_de_pegado(semana(), pegado(titulo="Semana", inicio="2027-01-25T00:00:00", fin="2027-01-29T00:00:00", todo_el_dia=True))
+    fila = next(c for c in cambios if c["clave"] == "cuando")
+    assert fila["propuesto"] == "lun 25/01/2027 a vie 29/01/2027 · todo el día"
+    assert fila["valores"]["fin"] == "2027-01-29T00:00:00"
+
+
+def test_sin_fin_en_el_prompt_el_periodo_no_se_acorta():
+    entero = {**semana(), "fin": "2027-01-29T00:00:00-05:00"}
+    assert "cuando" not in claves(ar.cambios_de_pegado(entero, pegado(titulo="Semana", inicio="2027-01-25T00:00:00", todo_el_dia=True)))
+    movido = ar.cambios_de_pegado(entero, pegado(titulo="Semana", inicio="2027-02-01T00:00:00", todo_el_dia=True))
+    assert valores_de(movido, "cuando")["fin"] == "2027-02-05T00:00:00"
+
+
+def test_el_documento_que_convoca_se_vincula_solo_si_es_el_mismo():
+    adp = "011-2026-2027-ABC-OM/CR"
+    assert ar.mismo_documento(adp, "Oficio Circular N° 011-2026-2027-ABC-OM-CR")
+    assert ar.mismo_documento("Oficio N.º 03412-2026-MINEDU/DM", "OFICIO N° 3412-2026-MINEDU/DM")
+    # El mismo número y año, de otra oficina: el que hay en la Mesa de Partes desde octubre.
+    assert not ar.mismo_documento(adp, "Oficio Circular N° 004-2026-2027-DEGRL-DGSE-OM-CR")
+    assert not ar.mismo_documento("", "")
+    assert not ar.mismo_documento("Oficio S/N", "Oficio S/N")
+
+
+# --- el eco del detector (2026-12-31) --------------------------------------------------------------------------------
+
+
+def _evento_detectado(eid, dia, estado="propuesto", version=1, origen="entrada:9"):
+    from types import SimpleNamespace
+
+    from minka import agenda_detectada as ad
+
+    return SimpleNamespace(id=eid, inicio=datetime(2027, 1, dia, 0, 0, tzinfo=ad.ZONA), fin=None, todo_el_dia=True, estado=estado,
+                           version=version, externo_id=f"{origen}:2027-01-{dia:02d}")
+
+
+def test_agendar_el_periodo_con_su_recibido_retira_lo_que_el_detector_propuso_de_el(monkeypatch):
+    """El documento se registra antes de agendar y el detector propone «25» y «29»: son la misma Semana. Lo que alguien
+    confirmó o editó, lo de otro recibido y lo de otros días se quedan."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from minka import agenda_detectada as ad
+
+    semana = SimpleNamespace(id=1, inicio=datetime(2027, 1, 25, tzinfo=ad.ZONA), fin=datetime(2027, 1, 29, tzinfo=ad.ZONA), todo_el_dia=True)
+    propuestos = [_evento_detectado(2, 25), _evento_detectado(3, 29), _evento_detectado(4, 27, estado="confirmado"),
+                  _evento_detectado(5, 28, version=2), _evento_detectado(6, 30), _evento_detectado(7, 26, origen="entrada:8")]
+    retirados = []
+
+    async def vinculados(_s, destino):
+        return propuestos if destino == "entrada:9" else []
+
+    async def retirar(_s, e, _o):
+        retirados.append(e.id)
+
+    monkeypatch.setattr(ad, "_vinculados", vinculados)
+    monkeypatch.setattr(ad, "_retirar", retirar)
+    assert asyncio.run(ad.retirar_eco(None, semana, ["entrada:9", "doc:3"])) == 2
+    assert retirados == [2, 3]

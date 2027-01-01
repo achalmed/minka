@@ -6,6 +6,33 @@ estado: activo
 
 ## [Unreleased]
 
+- **«Agendar» y «Nueva tarea» reúnen todas las formas de crear** (2026-12-31, Edison): importar un `.ics`, usar una plantilla e
+  importar de Super Productivity pasan de «⋮» a «¿Cómo quiere empezar?». Sin esa pieza en el anfitrión, siguen en «⋮».
+- **Agendar con ayuda de la IA: el periodo entero, el documento al lado y todo corregible** (2026-12-31, Edison: «solo reconoció
+  el día 25, pero el documento dice hasta el 29; no me dio opción de subir su documento ni de corregir como en Mesa de
+  Partes»). El último día de un periodo sin horas se descartaba al leer el pegado (`agenda_reglas.momentos_de_pegado`); volver a
+  pegar el mismo documento propone alargar lo que quedó en un día. «Revisar antes de agendar» muestra el PDF junto a las
+  actividades, cada una con su formulario completo, y registra el documento en la Mesa de Partes al agendar
+  (`recibidos.analizar` y `recibidos.registrar` del anfitrión; sin ellos, el documento no se ofrece). Un segundo intento no
+  repite lo ya hecho, y registrar el documento no propone otra vez el mismo evento (`agenda_detectada.retirar_eco`). Un documento
+  solo se da por ya recibido si su número es el mismo, no el más parecido (`mismo_documento`). Sin cambio de esquema.
+  `tests/test_pegado_actualiza.py`, `web/pruebas/pegadoAgenda.test.ts`.
+
+- **«Mis tareas de hoy» y «Agenda de hoy» usan la tarjeta lateral común** de Tiqsi (2026-12-24).
+
+- **Plantillas de los formatos de la casa** (2026-12-22, Edison; etapa S6 de `qillqa/docs/plataforma/propuesta-std.md`,
+  P1): «Evento en una sala del Congreso», «Conferencia de prensa» y «Atención protocolar en el aeropuerto». Cada una
+  cuenta hacia atrás desde el día del acto y lista los datos que pide el formato del portal del Congreso (uso de salas
+  para eventos, sala de conferencia de prensa, atenciones protocolares), para tenerlos antes de llenarlo; el formato
+  se sigue presentando en el suyo. Prueba `test_plantillas_de_los_formatos_de_la_casa`.
+- **Plantillas de pedidos administrativos y de ingreso y salida de personal** (2026-12-22, Edison; etapa S5 de
+  `qillqa/docs/plataforma/propuesta-std.md` §9.3 y §9.4). «Crear desde una plantilla» suma cuatro: pedido
+  administrativo (orden de trabajo o requerimiento de logística, con su número y la revisión a la semana), pedido de
+  accesos, ingreso de personal y salida de personal (del requerimiento de cese a confirmar que no queda ningún acceso
+  activo, con el usuario de Qillqa desactivado el último día). Solo `tareas_reglas.py`; la web las lista sola.
+
+- **Las hojas vinculadas** (2026-12-22, Edison: «que estas hojas estén vinculadas al oficio de Gestión documental y a las normas»): en la ficha de una actividad y de una tarea; en la actividad, «Enviar con la tarjeta» manda su PDF de celular al grupo.
+
 - **La Agenda en el teléfono, con todo lo que cabe y campo por campo** (2026-12-21, noche, Edison: «lo mismo debe suceder con el
   calendario»).
   - `/api/agenda/telefono` entrega además el tipo con su color, la modalidad, el enlace, los avisos, quiénes van y lo por confirmar

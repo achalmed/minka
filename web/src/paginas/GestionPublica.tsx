@@ -96,9 +96,9 @@ export default function GestionPublica() {
   )
 
   return (
-    <Marco modulo="tareas" titulo="Gestión pública" fondo={PALETA.fondo}>
+    <Marco modulo="tareas" titulo="Calendario del Estado" fondo={PALETA.fondo}>
       <Container maxWidth="xl" sx={{ py: { xs: 1.5, sm: 2.5 }, px: { xs: 1.5, sm: 3 } }}>
-        <FranjaTitulo titulo="Gestión pública" nota="Los ciclos del Estado y los plazos de cada entidad" sx={{ mb: 1.5 }}>
+        <FranjaTitulo titulo="Calendario del Estado" nota="Los ciclos del Estado y los plazos de cada entidad" sx={{ mb: 1.5 }}>
           <BarraModulo alActualizar={leer} mb={0}
             principal={!soloLectura && g && <Button variant="contained" startIcon={<AddIcon />} onClick={() => setAnadir(true)}>Añadir fecha</Button>}
             mas={[

@@ -92,6 +92,30 @@ export const fichaRecibido = (id: number | string): Promise<{ asunto?: string; d
   servicio<(i: number | string) => Promise<{ asunto?: string; documento?: string; nombre_original?: string }>>('recibidos.ficha')?.(id)
     .catch(() => null) ?? Promise.resolve(null)
 
+/** Los datos del documento que se corrigen antes de registrarlo. */
+export interface DatosDocumento { documento: string; remitente: string; asunto: string; fecha_documento: string; via: string }
+/** Un documento leído por la Mesa de Partes y todavía sin registrar (`recibidos.analizar`). */
+export interface DocumentoLeido {
+  nombre: string
+  pdf: string
+  datos: DatosDocumento
+  /** Ya registrado: «entrada:N». */
+  registrado: string | null
+  avisos: string[]
+  vias: { v: string; t: string }[]
+}
+
+/** ¿Hay una Mesa de Partes encendida que reciba el documento que convoca? Sola, no: no se ofrece adjuntarlo. */
+export const recibeDocumentos = (): boolean => Boolean(servicio('recibidos.analizar')) && moduloActivo('recibidos')
+
+/** Lee el documento sin registrarlo. */
+export const analizarDocumento = (archivo: File): Promise<DocumentoLeido> =>
+  servicio<(a: File) => Promise<DocumentoLeido>>('recibidos.analizar')?.(archivo) ?? Promise.reject(new Error('Sin Mesa de Partes.'))
+
+/** Lo registra con lo corregido. → «entrada:N». */
+export const registrarDocumento = (doc: DocumentoLeido, datos: DatosDocumento): Promise<string> =>
+  servicio<(d: DocumentoLeido, x: DatosDocumento) => Promise<string>>('recibidos.registrar')?.(doc, datos) ?? Promise.reject(new Error('Sin Mesa de Partes.'))
+
 /** El texto de un mensaje del chat del anfitrión (`?pegar=<id>` desde «Registrar en …»); sin chat, vacío. */
 export const textoDeMensaje = (mid: number | string): Promise<string> =>
   servicio<(m: number | string) => Promise<string>>('chat.texto_de_mensaje')?.(mid) ?? Promise.resolve('')

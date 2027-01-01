@@ -31,7 +31,6 @@ import Button from '@mui/material/Button'
 import Box from '@mui/material/Box'
 import IconButton from '@mui/material/IconButton'
 import Typography from '@mui/material/Typography'
-import Autocomplete from '@mui/material/Autocomplete'
 import Alert from '@mui/material/Alert'
 import Switch from '@mui/material/Switch'
 import FormControlLabel from '@mui/material/FormControlLabel'
@@ -48,9 +47,11 @@ import ContentPasteOutlinedIcon from '@mui/icons-material/ContentPasteOutlined'
 import { api, confirmar, PALETA } from '@qillqa/tiqsi'
 import CopiaTelegram from '@qillqa/tiqsi/copia-telegram'
 import NotasAdhesivas from '@qillqa/tiqsi/adhesivas'
-import { buscarPersonas, sinIntro, sinSaltos, UNA_LINEA_QUE_CRECE } from './apoyo'
+import HojasVinculadas from '@qillqa/tiqsi/hojas-vinculadas'
+import { sinIntro, sinSaltos, UNA_LINEA_QUE_CRECE } from './apoyo'
 import { avisarCambio, mensajeError, useOpcionesAgenda } from './datos'
 import { DIAS_CORTOS, diaSemana, horaDe, isoDia, mostrarRelacionados } from './calendario'
+import QuienVa from './QuienVa'
 import SelectorVinculos from './SelectorVinculos'
 import PegarEnFicha from './PegarEnFicha'
 import VisorVinculos, { conPdf } from './VisorVinculos'
@@ -61,8 +62,6 @@ import type { EventoAgenda, Participante, Recurrencia, Vinculo } from './tipos'
 import { ofrecerPublicar, ponerReserva } from './reserva'
 import { tituloAgenda } from './rotuloAgenda'
 import { AvisosDelEvento, DocumentosAlDia, useDocumentosDelEvento } from './DocumentosAlDia'
-
-interface PersonaDir { id: number; nombre: string; cargo: string }
 
 interface Borrador {
   /** Reservada: solo la ve quien la crea y su responsable, y no sale ningún aviso (2026-12-09). */
@@ -277,9 +276,6 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
   const [error, setError] = useState('')
   const [ocupado, setOcupado] = useState(false)
   const [choques, setChoques] = useState<ChoqueVerificado[]>([])
-  const [personas, setPersonas] = useState<PersonaDir[]>([])
-  const [buscaPersona, setBuscaPersona] = useState('')
-  const [otroNombre, setOtroNombre] = useState('')
   const [pegarEnFicha, setPegarEnFicha] = useState(false)
   // Qué documento vinculado se está leyendo al lado (2026-12-08); se cierra al cambiar de ficha.
   const [leyendo, setLeyendo] = useState<string | null>(null)
@@ -372,22 +368,8 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
     return () => window.clearTimeout(t)
   }, [abierto, idActual, b, fechaSerie, estadoDia])
 
-  useEffect(() => {
-    const q = buscaPersona.trim()
-    if (q.length < 2) return setPersonas([])
-    const t = window.setTimeout(() => {
-      void buscarPersonas<PersonaDir>(q, 20).then(setPersonas)
-    }, 250)
-    return () => window.clearTimeout(t)
-  }, [buscaPersona])
-
   const poner = <K extends keyof Borrador>(k: K, v: Borrador[K]) => setB((x) => ({ ...x, [k]: v }))
   const posicion = posicionEnElMes(b.fecha)
-  const agregar = (p: Participante) => {
-    const clave = p.usuario_id ? `u:${p.usuario_id}` : p.persona_id ? `p:${p.persona_id}` : `n:${p.nombre.toLowerCase()}`
-    const ya = b.participantes.some((x) => (x.usuario_id ? `u:${x.usuario_id}` : x.persona_id ? `p:${x.persona_id}` : `n:${x.nombre.toLowerCase()}`) === clave)
-    if (!ya) poner('participantes', [...b.participantes, p])
-  }
 
   const guardar = async () => {
     if (!b.titulo.trim()) return setError('Escriba el nombre del evento.')
@@ -691,61 +673,7 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
 
         <Box>
           <Typography variant="subtitle2" sx={{ mb: 1 }}>Quién va</Typography>
-          <Box sx={{ display: 'grid', gap: 0.75, mb: 1 }}>
-            {b.participantes.map((p, i) => (
-              <Box key={`${p.usuario_id}-${p.persona_id}-${p.nombre}-${i}`} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                <Typography sx={{ flex: 1, minWidth: 0, fontSize: 14 }} noWrap>
-                  {p.nombre || usuarios.find((u) => u.id === p.usuario_id)?.nombre}
-                  <Typography component="span" variant="caption" color="text.secondary"> · {p.usuario_id ? 'equipo' : p.persona_id ? 'directorio' : 'externo'}</Typography>
-                </Typography>
-                <TextField select size="small" value={p.rol} onChange={(e) => poner('participantes', b.participantes.map((x, j) => (j === i ? { ...x, rol: e.target.value } : x)))} disabled={soloLectura} sx={{ width: 140 }} inputProps={{ 'aria-label': 'Papel' }}>
-                  {(op?.roles ?? []).map((r) => <MenuItem key={r.clave} value={r.clave}>{r.nombre}</MenuItem>)}
-                </TextField>
-                {!soloLectura && <IconButton size="small" onClick={() => poner('participantes', b.participantes.filter((_, j) => j !== i))} aria-label="Quitar"><CloseIcon fontSize="small" /></IconButton>}
-              </Box>
-            ))}
-          </Box>
-          {!soloLectura && (
-            <Box sx={{ display: 'grid', gap: 1, gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(3, minmax(0, 1fr))' } }}>
-              <Autocomplete
-                size="small"
-                options={usuarios}
-                getOptionLabel={(u) => u.nombre}
-                value={null}
-                onChange={(_, u) => u && agregar({ usuario_id: u.id, persona_id: null, nombre: u.nombre, rol: 'acompana', confirmado: false })}
-                renderInput={(params) => <TextField {...params} label="Del equipo" />}
-                blurOnSelect
-              />
-              <Autocomplete
-                size="small"
-                options={personas}
-                filterOptions={(x) => x}
-                getOptionLabel={(p) => p.nombre}
-                value={null}
-                inputValue={buscaPersona}
-                onInputChange={(_, v, motivo) => motivo !== 'reset' && setBuscaPersona(v)}
-                onChange={(_, p) => { if (p) { agregar({ usuario_id: null, persona_id: p.id, nombre: p.nombre, rol: 'invitado', confirmado: false }); setBuscaPersona('') } }}
-                renderOption={(props, p) => <li {...props} key={p.id}><Box><Typography sx={{ fontSize: 14 }}>{p.nombre}</Typography><Typography variant="caption" color="text.secondary">{p.cargo}</Typography></Box></li>}
-                noOptionsText={buscaPersona.trim().length < 2 ? 'Escriba un nombre' : 'Sin resultados'}
-                renderInput={(params) => <TextField {...params} label="Del directorio" />}
-                blurOnSelect
-              />
-              <TextField
-                size="small"
-                label="Otra persona (nombre)"
-                value={otroNombre}
-                onChange={(e) => setOtroNombre(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && otroNombre.trim()) {
-                    e.preventDefault()
-                    agregar({ usuario_id: null, persona_id: null, nombre: otroNombre.trim(), rol: 'invitado', confirmado: false })
-                    setOtroNombre('')
-                  }
-                }}
-                helperText="Enter para agregar"
-              />
-            </Box>
-          )}
+          <QuienVa valor={b.participantes} alCambiar={(v) => poner('participantes', v)} op={op} soloLectura={soloLectura} />
           <TextField
             select size="small" disabled={soloLectura} sx={{ mt: 1.5, minWidth: { xs: '100%', sm: 260 }, maxWidth: '100%' }}
             label={fechaPropia ? `Responsable del ${fechaPropia.slice(8, 10)}/${fechaPropia.slice(5, 7)}` : 'Responsable de organizarlo'}
@@ -771,6 +699,8 @@ export default function DialogoEvento({ abierto, eventoId, ocurrencia, inicial, 
           )}
         </Box>
         <TextField label="Notas" value={b.descripcion} onChange={(e) => poner('descripcion', e.target.value)} multiline minRows={2} maxRows={8} disabled={soloLectura} placeholder="Agenda de la sesión, qué llevar, punto de encuentro…" />
+        {/* Las hojas de la actividad (2026-12-22) y, si su dueño lo pide, su PDF de celular con la tarjeta. */}
+        {idActual && <HojasVinculadas nodo={`evento:${idActual}`} conAviso soloLectura={soloLectura} />}
         {/* Lo que la actividad dice en el grupo de Telegram, gobernado desde aquí (2026-12-07): el tema y desde
             cuándo, quitar la copia del grupo (sin tocar la Agenda) y volver a enviar el aviso con los datos de hoy. */}
         {idActual && <CopiaTelegram base={`/api/agenda/eventos/${idActual}`} que="el aviso de la actividad" puedeEscribir={!soloLectura} />}

@@ -795,7 +795,8 @@ async def descartar(sesion, externo_id: str | list[str]) -> None:
 
 
 async def _dias_vinculados(sesion, destino: str) -> set[str]:
-    """Los días (AAAA-MM-DD local) de los eventos de cualquier origen vinculados a `destino` («entrada:N»)."""
+    """Los días (AAAA-MM-DD local) de los eventos de cualquier origen vinculados a `destino` («entrada:N»); de un periodo de
+    día entero (la Semana de representación), todos los suyos: el recibido que lo anuncia no propone además cada día."""
     from sqlalchemy import select
 
     from minka.modelos import EventoAgenda, VinculoMinka
@@ -805,7 +806,32 @@ async def _dias_vinculados(sesion, destino: str) -> set[str]:
     )).scalars().all() if o.split(":", 1)[1].isdigit()]
     if not ids:
         return set()
-    return {_dia_local(e) for e in (await sesion.execute(select(EventoAgenda).where(EventoAgenda.id.in_(ids)))).scalars().all()}
+    dias: set[str] = set()
+    for e in (await sesion.execute(select(EventoAgenda).where(EventoAgenda.id.in_(ids)))).scalars().all():
+        dias |= _dias_de(e)
+    return dias
+
+
+def _dias_de(e) -> set[str]:
+    """Los días (AAAA-MM-DD local) que ocupa un evento: el suyo o, en un periodo de día entero, todos."""
+    dias = {_dia_local(e)}
+    if e.todo_el_dia and e.fin is not None:
+        primero, ultimo = e.inicio.astimezone(ZONA).date(), e.fin.astimezone(ZONA).date()
+        dias |= {(primero + timedelta(days=k)).isoformat() for k in range(1, min(62, (ultimo - primero).days + 1))}
+    return dias
+
+
+async def retirar_eco(sesion, e, destinos: list[str]) -> int:
+    """Una persona agenda (o vincula) `e` con un recibido: lo que el detector ya había propuesto de ESE recibido para los
+    días de `e`, y nadie tocó, es la misma actividad y se retira (2026-12-31: al agendar desde el prompt, el documento se
+    registra primero y el detector puede adelantarse). Sin commit. → cuántos."""
+    n = 0
+    for destino in {d.strip() for d in destinos if d.strip().startswith("entrada:")}:
+        for otro in await _vinculados(sesion, destino):
+            if otro.id != e.id and origen_de(otro.externo_id) == destino and not _tocado(otro) and _dia_local(otro) in _dias_de(e):
+                await _retirar(sesion, otro, destino)
+                n += 1
+    return n
 
 
 async def proponer_de_entrada(sesion, entrada, usuario) -> int:

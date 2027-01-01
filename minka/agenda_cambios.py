@@ -414,9 +414,10 @@ def cambios_para(c: Candidata, act: dict, tz) -> dict:
                 inicio, todo = datetime.combine(nuevo.astimezone(tz).date(), antes.timetz().replace(tzinfo=None), tz), False
             if inicio != antes or todo != c.todo_el_dia:
                 fin_doc, fin_con_hora = _momento(act.get("fin"), tz)
-                if fin_doc is not None and fin_con_hora and fin_doc > inicio:
-                    fin = fin_doc
-                elif c.fin is not None and not c.todo_el_dia and not todo:
+                if fin_doc is not None and fin_doc > inicio and (fin_con_hora or todo):
+                    # De día entero, el fin es el último día y viene sin hora (un periodo reprogramado, 2026-12-31).
+                    fin = datetime.combine(fin_doc.astimezone(tz).date(), time(0), tz) if todo else fin_doc
+                elif c.fin is not None and c.todo_el_dia == todo:
                     fin = inicio + (c.fin - c.inicio)
                 else:
                     fin = None

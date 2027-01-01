@@ -30,7 +30,7 @@ export const MINKA = definirModuloWeb({
     { etiqueta: 'Tablero', ruta: '/tareas?ver=tablero', icono: ViewKanbanOutlinedIcon, ayuda: 'Todas las tareas por estado; arrastrar para moverlas' },
     { etiqueta: 'Matriz', ruta: '/tareas?ver=matriz', icono: GridViewOutlinedIcon, ayuda: 'Urgente e importante: cada tarea se ordena sola por su plazo e importancia' },
     { etiqueta: 'Agenda', ruta: '/agenda', icono: CalendarMonthOutlinedIcon, ayuda: 'Calendario del despacho: mes, semana y día' },
-    { etiqueta: 'Gestión pública', ruta: '/gestion-publica', icono: AccountBalanceOutlinedIcon, ayuda: 'El calendario del Estado: presupuesto, inversiones, abastecimiento, Cuenta General, control y legislatura' },
+    { etiqueta: 'Calendario del Estado', ruta: '/gestion-publica', icono: AccountBalanceOutlinedIcon, ayuda: 'Los ciclos y plazos del Estado: presupuesto, inversiones, abastecimiento, Cuenta General, control y legislatura' },
     { etiqueta: 'Todas las tareas', ruta: '/tareas?ver=todas', icono: FormatListBulletedIcon, ayuda: 'Las tareas de todo el equipo, con filtros; las actividades están en «Agenda»' },
     { etiqueta: 'Nueva tarea', ruta: '/tareas?nueva=1', icono: AddTaskOutlinedIcon, accion: true, ayuda: 'A mano o desde el resultado del prompt de plan de tareas' },
   ],

@@ -4,9 +4,8 @@
  * tarjeta del Inicio (reemplaza al mensaje nocturno «mañana: …» y a los fijados del chat).
  *
  * `compacto` (2026-11-14, Edison: «llevar esas cajas a la parte derecha y organizarlas»): las dos tarjetas una bajo
- * otra para la columna lateral del Inicio (≈ 360 px), con la gramática común de esa columna, que repiten la Mesa de
- * Partes (Punku) y las Próximas fechas (Qillqa): encabezado de 44 px con ícono de 20, título de 14 en 600 y la cifra
- * a la derecha; filas de una línea con «…» y la hora o el plazo en una columna fija de 76 px, para que todo alinee.
+ * otra para la columna lateral del Inicio (≈ 360 px), con la tarjeta lateral de Tiqsi (`lateral.tsx`), la misma de la
+ * Mesa de Partes (Punku) y las Próximas fechas (Qillqa): la hora en un sello, el título y debajo, tenue, el dato.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
@@ -19,7 +18,7 @@ import EventNoteOutlinedIcon from '@mui/icons-material/EventNoteOutlined'
 import ChecklistOutlinedIcon from '@mui/icons-material/ChecklistOutlined'
 import AccountBalanceOutlinedIcon from '@mui/icons-material/AccountBalanceOutlined'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
-import { api, PALETA, FICHA } from '@qillqa/tiqsi'
+import { api, PALETA, FICHA, FilaLateral, MasLateral, Sello, TarjetaLateral, VacioLateral } from '@qillqa/tiqsi'
 import { useAlCambiar } from './datos'
 import { textoCruces } from './organizar'
 import { horaDe, tituloDia, desdeIso, isoDia, textoPlazo } from './calendario'
@@ -140,7 +139,7 @@ export default function PanelHoy({ compacto, alAbrirTarea, alAbrirEvento, alLeer
       </Box>
       {gestion.length > 0 && hoy && (
         <Box sx={{ ...FICHA, overflow: 'hidden', pb: 0.75 }}>
-          <Encabezado icono={<AccountBalanceOutlinedIcon fontSize="small" />} texto="Gestión pública" n={gestion.length} ruta={RUTA_GESTION} />
+          <Encabezado icono={<AccountBalanceOutlinedIcon fontSize="small" />} texto="Calendario del Estado" n={gestion.length} ruta={RUTA_GESTION} />
           {gestion.slice(0, 5).map((m) => (
             <ButtonBase key={`${m.clave}:${m.marca}`} onClick={() => navegar(rutaDeFecha(m))} sx={{ width: '100%', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', columnGap: 1.5, alignItems: 'baseline', textAlign: 'left', px: 2, py: 0.75, '&:hover': { bgcolor: 'action.hover' }, '@media (pointer: coarse)': { minHeight: 44 } }}>
               <Typography component="span" sx={{ fontSize: 14, lineHeight: 1.4 }}>{textoMarca(m)}</Typography>
@@ -164,67 +163,21 @@ export default function PanelHoy({ compacto, alAbrirTarea, alAbrirEvento, alLeer
 }
 
 // ── La columna lateral del Inicio ─────────────────────────────────────────────────────────────────────────────────────
-// Las mismas medidas en las cuatro tarjetas de la columna (Agenda, Mis tareas, Mesa de Partes y Próximas fechas):
-// si cambian aquí, cambian en punku/web (ResumenRecibidos) y en qillqa/frontend (FechasProximas).
+// Las cuatro tarjetas de la columna (Agenda, Mis tareas, Mesa de Partes y Próximas fechas) comparten la pieza de Tiqsi
+// (`TarjetaLateral`, `FilaLateral`, `Sello`; 2026-12-24): antes cada módulo repetía las medidas a mano.
 
-/** Ancho de la columna fija de hora o plazo (px): «sáb 14 nov» en 13/600 cabe con aire. */
-const COLUMNA = 76
-/** 36 px con ratón; 44 con el dedo (Fitts; WCAG 2.5.8). */
-const ALTO_FILA = { minHeight: 36, '@media (pointer: coarse)': { minHeight: 44 } }
-const TARJETA = { border: '1px solid', borderColor: PALETA.borde, borderRadius: '10px', bgcolor: 'background.paper', overflow: 'hidden', pb: 0.5 }
-const UNA_LINEA = { minWidth: 0, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } as const
-// Lo que se hace hoy, en hasta dos líneas (2026-11-16, «letras ocultas»): el título de una tarea no se corta en una.
-const DOS_LINEAS = { minWidth: 0, flex: 1, overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflowWrap: 'anywhere' } as const
-
-function EncabezadoLateral({ icono, texto, n, ruta }: { icono: React.ReactNode; texto: string; n: number; ruta: string }) {
-  const navegar = useNavigate()
-  return (
-    <Box component="h3" sx={{ m: 0 }}><ButtonBase onClick={() => navegar(ruta)}
-      sx={{ display: 'flex', width: '100%', justifyContent: 'flex-start', alignItems: 'center', gap: 1, px: 2, minHeight: 44, '&:hover': { bgcolor: 'action.hover' } }}>
-      <Box sx={{ color: 'text.secondary', display: 'flex', '& svg': { fontSize: 20 } }}>{icono}</Box>
-      <Typography component="span" sx={{ ...UNA_LINEA, fontSize: 14, fontWeight: 600, textAlign: 'left' }}>{texto}</Typography>
-      <Typography component="span" sx={{ fontSize: 12, color: 'text.secondary', fontVariantNumeric: 'tabular-nums', minWidth: 20, textAlign: 'right' }}>{n}</Typography>
-      <ChevronRightIcon sx={{ color: 'text.disabled', fontSize: 20 }} />
-    </ButtonBase></Box>
-  )
-}
-
-function FilaLateral({ columna, color, texto, detalle, tachado, alPulsar, marca, antes }: {
-  columna: string; color?: string; texto: string; detalle?: string; tachado?: boolean; alPulsar: () => void; marca?: React.ReactNode
-  /** Lo que va antes de la fila y no la abre (el círculo de hecha de una tarea, 2026-11-14). */
-  antes?: React.ReactNode
-}) {
-  const fila = (
-    <ButtonBase onClick={alPulsar} title={detalle ? `${texto} · ${detalle}` : texto}
-      sx={{ display: 'flex', width: '100%', justifyContent: 'flex-start', alignItems: 'center', gap: 1.5, px: antes ? 1 : 2, py: 0.5, textAlign: 'left', ...ALTO_FILA, '&:hover': { bgcolor: 'action.hover' } }}>
-      <Box component="span" sx={{ width: COLUMNA, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 0.75, fontSize: 13, fontWeight: 600, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap', color: color ?? 'text.primary' }}>
-        {columna}{marca}
-      </Box>
-      <Box component="span" sx={{ ...DOS_LINEAS, fontSize: 14, lineHeight: 1.35, color: tachado ? 'text.secondary' : 'text.primary', textDecoration: tachado ? 'line-through' : 'none' }}>{texto}</Box>
-    </ButtonBase>
-  )
-  if (!antes) return fila
-  return (
-    <Box sx={{ display: 'flex', alignItems: 'center', pl: 2, '&:hover': { bgcolor: 'action.hover' } }}>
-      {antes}
-      <Box sx={{ flex: 1, minWidth: 0 }}>{fila}</Box>
-    </Box>
-  )
-}
-
-const Vacio = ({ texto }: { texto: string }) => <Typography sx={{ px: 2, py: 1, fontSize: 13, color: 'text.secondary' }}>{texto}</Typography>
-
-/** Lo que dice la columna fija de una tarea de hoy: la hora si la tiene; si venció, desde cuándo. */
+/** Lo que dice la línea tenue de una tarea de hoy: la hora si la tiene; si venció, desde cuándo. */
 function plazoCorto(t: Tarea, hoy: string): string {
-  if (t.vencida && t.vence_fecha && t.vence_fecha < hoy) return textoPlazo(t.vence_fecha, null, hoy)
-  return t.vence_hora ?? 'Hoy'
+  if (t.vencida && t.vence_fecha && t.vence_fecha < hoy) return `Venció ${textoPlazo(t.vence_fecha, null, hoy)}`
+  return t.vence_hora ? `Hoy, ${t.vence_hora}` : 'Hoy'
 }
 
 function TareaLateral({ t, dia, alAbrir }: { t: Tarea; dia: string; alAbrir: () => void }) {
   const [hecha, alternar] = useHecha(t)
+  const vencida = t.vencida && !hecha
   return (
-    <FilaLateral alPulsar={alAbrir} columna={plazoCorto(t, dia)} color={t.vencida && !hecha ? PALETA.error : undefined} texto={t.titulo}
-      detalle={t.vencida ? 'vencida' : undefined} tachado={hecha || t.estado === 'cancelada'}
+    <FilaLateral alPulsar={alAbrir} texto={t.titulo} tachado={hecha || t.estado === 'cancelada'}
+      detalle={<Box component="span" sx={{ color: vencida ? PALETA.error : 'inherit', fontWeight: vencida ? 600 : 400 }}>{plazoCorto(t, dia)}</Box>}
       antes={<CirculoHecha t={t} hecha={hecha} alternar={alternar} soloLectura={!puedeEscribir()} />} />
   )
 }
@@ -233,9 +186,8 @@ function Lateral({ hoy, max, abrirT, abrirE }: { hoy: Hoy | null; max: number; a
   const navegar = useNavigate()
   const dia = isoDia(new Date())
   return (
-    <Box sx={{ display: 'grid', gap: 1.5 }}>
-      <Box component="section" aria-label="Agenda de hoy" sx={TARJETA}>
-        <EncabezadoLateral icono={<EventNoteOutlinedIcon />} texto="Agenda de hoy" n={hoy?.eventos.length ?? 0} ruta="/agenda?vista=dia" />
+    <Box sx={{ display: 'grid', gap: { xs: 1.5, sm: 2 } }}>
+      <TarjetaLateral titulo="Agenda de hoy" n={hoy?.eventos.length ?? 0} alAbrir={() => navegar('/agenda?vista=dia')} ruta="/agenda?vista=dia">
         {!hoy && <Box sx={{ px: 2, pb: 1 }}><Skeleton /><Skeleton width="60%" /></Box>}
         {hoy && hoy.choques.length > 0 && (
           <LineaAtencion texto={`${textoCruces(hoy.choques.length)} · decida quién va`} alPulsar={() => navegar(`/agenda?vista=dia&fecha=${hoy.fecha}`)} sx={{ py: 0.4 }} />
@@ -243,31 +195,25 @@ function Lateral({ hoy, max, abrirT, abrirE }: { hoy: Hoy | null; max: number; a
         {(hoy?.por_confirmar ?? 0) > 0 && (
           <LineaAtencion texto={`${hoy?.por_confirmar} por confirmar`} alPulsar={() => navegar('/agenda?vista=por_confirmar')} sx={{ py: 0.4 }} />
         )}
-        {hoy && hoy.eventos.length === 0 && <Vacio texto="Nada agendado para hoy." />}
-        {hoy?.eventos.slice(0, max).map((e) => (
-          <FilaLateral key={e.clave ?? e.id} alPulsar={() => abrirE(e)}
-            columna={e.todo_el_dia ? 'Día' : horaDe(e.inicio)} color={COLOR_TIPO[e.tipo]}
-            marca={e.choque || e.privado ? <>{e.privado && <MarcaReservada tamano={12} />}{e.choque && <MarcaCruce forma="punto" />}</> : undefined}
-            texto={tituloAgenda(e.titulo)}
-            detalle={[e.fin && !e.todo_el_dia ? `hasta ${horaDe(e.fin)}` : '', e.lugar ?? '', e.privado ? 'reservada' : ''].filter(Boolean).join(' · ')}
-            tachado={e.estado === 'cancelado' || e.estado === 'suspendido'} />
-        ))}
+        {hoy && hoy.eventos.length === 0 && <VacioLateral texto="Nada agendado para hoy." />}
+        {hoy?.eventos.slice(0, max).map((e) => {
+          const detalle = [e.fin && !e.todo_el_dia ? `hasta ${horaDe(e.fin)}` : '', e.lugar ?? '', e.privado ? 'reservada' : ''].filter(Boolean).join(' · ')
+          return (
+            <FilaLateral key={e.clave ?? e.id} alPulsar={() => abrirE(e)} texto={tituloAgenda(e.titulo)} titulo={detalle ? `${tituloAgenda(e.titulo)} · ${detalle}` : undefined}
+              sello={<Sello arriba={e.todo_el_dia ? 'Día' : horaDe(e.inicio)} color={COLOR_TIPO[e.tipo]} />}
+              detalle={detalle || e.choque ? <>{e.privado && <MarcaReservada tamano={12} />}{e.choque && <><MarcaCruce forma="punto" />{' '}</>}{detalle}</> : undefined}
+              tachado={e.estado === 'cancelado' || e.estado === 'suspendido'} />
+          )
+        })}
         {hoy && hoy.eventos.length > max && <MasLateral texto={`Ver los ${hoy.eventos.length}`} alPulsar={() => navegar('/agenda?vista=dia')} />}
-      </Box>
-      <Box component="section" aria-label="Mis tareas de hoy" sx={TARJETA}>
-        <EncabezadoLateral icono={<ChecklistOutlinedIcon />} texto="Mis tareas de hoy" n={hoy?.tareas.length ?? 0} ruta="/tareas?ver=hoy" />
+      </TarjetaLateral>
+      <TarjetaLateral titulo="Mis tareas de hoy" n={hoy?.tareas.length ?? 0} alAbrir={() => navegar('/tareas?ver=hoy')} ruta="/tareas?ver=hoy">
         {!hoy && <Box sx={{ px: 2, pb: 1 }}><Skeleton /><Skeleton width="70%" /></Box>}
-        {hoy && hoy.tareas.length === 0 && <Vacio texto="Nada pendiente para hoy." />}
+        {hoy && hoy.tareas.length === 0 && <VacioLateral texto="Nada pendiente para hoy." />}
         {/* Marcar hecha de un toque, como en Tareas (revisión del 2026-11-14: la versión compacta lo había perdido). */}
         {hoy?.tareas.slice(0, max).map((t) => <TareaLateral key={t.id} t={t} dia={dia} alAbrir={() => abrirT(t)} />)}
         {hoy && hoy.tareas.length > max && <MasLateral texto={`Ver las ${hoy.tareas.length}`} alPulsar={() => navegar('/tareas?ver=hoy')} />}
-      </Box>
+      </TarjetaLateral>
     </Box>
   )
 }
-
-const MasLateral = ({ texto, alPulsar }: { texto: string; alPulsar: () => void }) => (
-  <ButtonBase onClick={alPulsar} sx={{ display: 'flex', width: '100%', justifyContent: 'flex-start', px: 2, ...ALTO_FILA, fontSize: 13, fontWeight: 600, color: 'primary.main', '&:hover': { textDecoration: 'underline' } }}>
-    {texto}
-  </ButtonBase>
-)

@@ -707,11 +707,10 @@ async def pegar(datos: PegarEntrada, usuario: Usuario = Depends(usuario_actual),
     personas = await directorio.activas() if directorio is not None else []
     bloque = le.esquema.bloque("actividad")
     etiquetas = {k: d.get("etiqueta") or k for k, d in bloque.items()}
-    actividades = []
+    actividades: list[dict] = []
+    recibidos: dict[str, dict | None] = {}
     for i, a in enumerate(le.valores.get("actividades") or [], 1):
-        inicio = a["inicio"] if "T" in a["inicio"] else f"{a['inicio']}T00:00:00"
-        todo_el_dia = bool(a.get("todo_el_dia")) or "T" not in a["inicio"]
-        fin = a.get("fin") if a.get("fin") and "T" in a.get("fin", "") else None
+        inicio, fin, todo_el_dia, avisos = ar.momentos_de_pegado(a)
         descripcion = [a["descripcion"]] if a.get("descripcion") else []
         for k in ("convoca", "confirmacion", "accion_previa", "prioridad"):
             if a.get(k):
@@ -732,12 +731,17 @@ async def pegar(datos: PegarEntrada, usuario: Usuario = Depends(usuario_actual),
             "participantes": participantes, "vinculos": list(datos.vinculos),
             "recordatorio_minutos": a.get("recordatorio"),
         }
+        # El documento que convoca, si ya está en la Mesa de Partes (2026-12-31): se vincula al agendar.
+        numero = a.get("documento") or ""
+        if numero not in recibidos:
+            recibidos[numero] = await _recibido_del_documento(sesion, numero)
         if datos.evento is not None:
             # Pegando SOBRE la ficha abierta: ni parecidos ni choques; solo qué cambiaría aquí.
             actividades.append({
                 "n": i, "evento": evento, "existente": None, "choques": [],
                 "cambios": ar.cambios_de_pegado(_en_zona(datos.evento), evento),
-                "participantes_sin_casar": sin_casar, "documento": a.get("documento") or "",
+                "participantes_sin_casar": sin_casar, "documento": numero, "convoca": a.get("convoca") or "",
+                "recibido": recibidos[numero], "avisos": avisos,
                 "recordatorio_minutos": a.get("recordatorio"),
                 "dudas": {k.split(".", 1)[1]: v for k, v in le.dudas.items() if k.startswith(f"actividades[{i}].")},
                 "estado": "ficha",
@@ -759,12 +763,28 @@ async def pegar(datos: PegarEntrada, usuario: Usuario = Depends(usuario_actual),
         choques_ = (await verificar(verificacion, usuario, sesion))["choques"] if not todo_el_dia else []
         actividades.append({
             "n": i, "evento": evento, "existente": existente, "choques": choques_,
-            "participantes_sin_casar": sin_casar, "documento": a.get("documento") or "",
+            "participantes_sin_casar": sin_casar, "documento": numero, "convoca": a.get("convoca") or "",
+            "recibido": recibidos[numero], "avisos": avisos,
             "recordatorio_minutos": a.get("recordatorio"),
             "dudas": {k.split(".", 1)[1]: v for k, v in le.dudas.items() if k.startswith(f"actividades[{i}].")},
             "estado": "existente" if existente else ("con_choques" if choques_ else "nuevo"),
         })
-    return {"lectura": le.como_dict(), "actividades": actividades, "resto": le.resto}
+    return {"lectura": le.como_dict(), "actividades": actividades, "resto": le.resto,
+            # Lo que la IA dejó dicho (lo que no consta, lo que hay que confirmar): antes se leía y no se mostraba.
+            "observaciones": [str(o) for o in le.valores.get("observaciones") or [] if str(o).strip()]}
+
+
+async def _recibido_del_documento(sesion: AsyncSession, numero: str) -> dict | None:
+    """El recibido de la Mesa de Partes («recibidos.v1») que ES el documento `numero`: {id: «entrada:N», texto}, o None. El
+    buscador devuelve el más parecido; aquí solo vale el mismo número con las mismas siglas (`ar.mismo_documento`)."""
+    recibidos = opcional("recibidos.v1")
+    if recibidos is None or not numero.strip():
+        return None
+    f = await recibidos.buscar(documento=numero)
+    if not f or not ar.mismo_documento(numero, f.get("documento") or ""):
+        return None
+    clave = f"entrada:{f['id']}"
+    return {"id": clave, "texto": (await svc.etiquetas_de(sesion, {clave})).get(clave) or f"Recibido: {f.get('documento')}"}
 
 
 def _casar_participante(nombre: str, equipo: list[dict], personas: list[dict]) -> dict | None:
@@ -848,6 +868,7 @@ async def cambiar(eid: int, datos: EventoEntrada, usuario: Usuario = Depends(usu
     emitido = svc.emitir_cambio_evento(sesion, e, estado_antes, None if confirmada else inicio_antes, usuario)
     await _poner_participantes(sesion, e, datos.participantes, usuario)
     await svc.poner_vinculos(sesion, origen, datos.vinculos, usuario.id)
+    await agenda_detectada.retirar_eco(sesion, e, datos.vinculos)
     if era_solicitud:
         # Confirmado desde la ficha.
         await svc.anunciar_evento(sesion, e, usuario, clave=f"evento:{e.id}:creado:v{e.version}" if confirmada else None)
@@ -880,6 +901,7 @@ async def vincular(eid: int, datos: VincularEntrada, usuario: Usuario = Depends(
     actuales = (await svc.vinculos_de(sesion, [origen])).get(origen, [])
     await svc.poner_vinculos(sesion, origen, [*actuales, datos.destino.strip()], usuario.id)
     e.actualizado_por = usuario.id
+    await agenda_detectada.retirar_eco(sesion, e, [datos.destino.strip()])
     if datos.destino.strip() not in actuales:
         # El recibido que pedía agendar y se vincula a lo que ya estaba en la agenda: pasó a la agenda (2026-11-09). Un
         # recibido que solo lo cita o le da seguimiento, no.

@@ -414,6 +414,105 @@ PLANTILLAS: dict[str, dict] = {
             ("Registrar la respuesta y vincularla al oficio", 20),
         ],
     },
+    # Los pedidos administrativos de la entidad y el ingreso y la salida de su personal (2026-12-22, etapa S5 de
+    # `qillqa/docs/plataforma/propuesta-std.md` §9.3 y §9.4): lo que se pide por los sistemas de la intranet del Congreso
+    # (órdenes de trabajo, logística, formularios de accesos, contrataciones) y hoy se sigue de memoria. No copia el
+    # trámite: anota qué se pidió, con qué número, y obliga a mirarlo a la semana.
+    "pedido_administrativo": {
+        "nombre": "Pedido administrativo",
+        "descripcion": "Mantenimiento, bienes o servicios pedidos al Congreso. Fecha de referencia: el día del pedido.",
+        "referencia": "Día del pedido",
+        "pasos": [
+            ("Registrar el pedido en el sistema del Congreso (orden de trabajo o requerimiento de logística)", 0),
+            ("Anotar aquí el número que dio el sistema y qué se pidió", 0),
+            ("Mirar su estado a la semana; si no se movió, llamar al área", 7),
+            ("Recibir lo pedido y dar la conformidad", 14),
+        ],
+    },
+    "pedido_accesos": {
+        "nombre": "Pedido de accesos",
+        "descripcion": "Accesos a sistemas, carpetas o red para una persona. Fecha de referencia: el día del pedido.",
+        "referencia": "Día del pedido",
+        "pasos": [
+            ("Listar los accesos que necesita: sistemas con su perfil, carpetas compartidas, red, acceso remoto", 0),
+            ("Registrar el formulario de accesos y anotar aquí su número", 0),
+            ("Confirmar la aprobación y la autorización de cada ítem", 3),
+            ("Probar cada acceso con la persona", 7),
+        ],
+    },
+    "ingreso_personal": {
+        "nombre": "Ingreso de personal",
+        "descripcion": "Todo lo que hay que pedir cuando alguien entra al despacho. Fecha de referencia: su primer día.",
+        "referencia": "Primer día de trabajo",
+        "pasos": [
+            ("Requerimiento de personal presentado y aprobado", -10),
+            ("Documentos de la persona entregados a Recursos Humanos", -5),
+            ("Correo institucional y usuario de red pedidos", -3),
+            ("Accesos a los sistemas pedidos (trámite documentario y los que use)", -3),
+            ("Usuario de Qillqa creado, con su rol y su clave temporal", 0),
+            ("Fotocheck y clave telefónica", 2),
+            ("Ficha en el Directorio y en el equipo de la entidad", 2),
+            ("Probar con la persona cada acceso pedido", 5),
+        ],
+    },
+    "salida_personal": {
+        "nombre": "Salida de personal",
+        "descripcion": "Todo lo que hay que dar de baja cuando alguien deja el despacho. Fecha de referencia: su último día.",
+        "referencia": "Último día de trabajo",
+        "pasos": [
+            ("Requerimiento de cese presentado", -5),
+            ("Entrega de cargo: pendientes, documentos y archivos", -1),
+            ("Reasignar sus tareas y sus documentos en trámite", 0),
+            ("Usuario de Qillqa desactivado", 0),
+            ("Baja de los accesos a sistemas, carpetas y acceso remoto", 0),
+            ("Devolución de equipos, fotocheck y llaves", 0),
+            ("Baja del correo y de la clave telefónica", 3),
+            ("Confirmar con Informática que no queda ningún acceso activo", 7),
+        ],
+    },
+    # Los formatos de la casa que el despacho llena para un acto (2026-12-22, etapa S6 de la propuesta del STD, P1): la
+    # sala para un evento, la sala de conferencias de prensa y las atenciones protocolares en el aeropuerto. Los pasos
+    # son los datos que pide cada formato del portal del Congreso, para tenerlos antes de llenarlo; el formato se sigue
+    # presentando en el suyo.
+    "evento_en_sala": {
+        "nombre": "Evento en una sala del Congreso",
+        "descripcion": "Pedir una sala para un evento con el formato del portal. Fecha de referencia: el día del evento.",
+        "referencia": "Día del evento",
+        "pasos": [
+            ("Definir el evento: nombre, fecha, hora de inicio y de fin, y quién lo solicita", -10),
+            ("Listar el requerimiento: aforo, mesa, sonido, proyector, transmisión", -10),
+            ("Llenar la «Solicitud para uso de salas para eventos» y hacerla firmar por el diputado", -8),
+            ("Presentar la solicitud y anotar aquí la sala asignada", -7),
+            ("Autorizar el ingreso de los invitados", -2),
+            ("El diputado debe estar presente durante el evento: confirmarlo en su agenda", -1),
+        ],
+    },
+    "conferencia_de_prensa": {
+        "nombre": "Conferencia de prensa",
+        "descripcion": "Pedir la sala de conferencias de prensa con el formato del portal. Fecha de referencia: el día de la conferencia.",
+        "referencia": "Día de la conferencia",
+        "pasos": [
+            ("Definir el tema, el día y la hora", -3),
+            ("Listar a los invitados que acompañan al diputado", -3),
+            ("Listar los requerimientos: micrófonos, pantalla, transmisión", -3),
+            ("Llenar la «Solicitud para el uso de la Sala de Conferencia de Prensa» y presentarla", -2),
+            ("Convocar a los medios y preparar la nota de prensa", -1),
+            ("Publicar el resumen y las fotos", 0),
+        ],
+    },
+    "atencion_en_aeropuerto": {
+        "nombre": "Atención protocolar en el aeropuerto",
+        "descripcion": "Pedir a Protocolo la atención de una autoridad que viaja. Una ficha por cada atención y por cada fecha. "
+                       "Fecha de referencia: el día del vuelo.",
+        "referencia": "Día del vuelo",
+        "pasos": [
+            ("Reunir los datos de quien viaja: nombres completos, cargo, código de reserva, pasaporte y celular", -5),
+            ("Reunir los datos del vuelo: aerolínea, número, origen o destino y hora", -5),
+            ("Llenar la «Solicitud de atenciones protocolares» con el solicitante autorizado de la entidad", -4),
+            ("Enviarla a Protocolo con al menos dos días útiles de anticipación (para sábado o domingo, hasta el jueves)", -4),
+            ("Confirmar con Protocolo que la atención está coordinada", -1),
+        ],
+    },
 }
 
 

@@ -481,6 +481,7 @@ async def crear_evento(sesion, datos, u, origen: str | None = None) -> dict:
     await sesion.flush()
     await poner_participantes(sesion, e, datos.participantes, u)
     await svc.poner_vinculos(sesion, f"evento:{e.id}", datos.vinculos, u.id)
+    await agenda_detectada.retirar_eco(sesion, e, datos.vinculos)
     await svc.anunciar_evento(sesion, e, u)
     await sesion.commit()
     return await ficha_evento(sesion, e)

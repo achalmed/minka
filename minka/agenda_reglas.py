@@ -140,6 +140,51 @@ def estado_de_pegado(confirmacion: str | None) -> str:
     return POR_CONFIRMAR if (confirmacion or "").strip() else "confirmado"
 
 
+def momentos_de_pegado(actividad: dict) -> tuple[str, str | None, bool, list[str]]:
+    """(inicio, fin, todo_el_dia, avisos) de una actividad leída del prompt, en hora local ISO.
+
+    El `fin` puede venir SIN hora: es el último día de un PERIODO («del 25 al 29 de enero»). Hasta el 2026-12-31 se
+    descartaba por no traer hora y la Semana de representación quedaba en un solo día, sin decirlo. Lo que de verdad no se
+    puede usar (un fin anterior al inicio) se deja fuera y se avisa. Pura."""
+    crudo = str(actividad.get("inicio") or "").replace(" ", "T")
+    fin_crudo = str(actividad.get("fin") or "").replace(" ", "T")
+    dia, con_hora = crudo[:10], "T" in crudo
+    todo = bool(actividad.get("todo_el_dia")) or not con_hora
+    inicio = crudo if con_hora else f"{dia}T00:00:00"
+    avisos: list[str] = []
+    if not fin_crudo:
+        return inicio, None, todo, avisos
+    fin_dia, fin_con_hora = fin_crudo[:10], "T" in fin_crudo
+    if fin_dia < dia or (fin_dia == dia and not todo and fin_con_hora and fin_crudo[:16] < crudo[:16]):
+        avisos.append(f"El fin que trae la respuesta ({fin_crudo.replace('T', ' ')[:16]}) es anterior al inicio: no se usó.")
+        return inicio, None, todo, avisos
+    if not todo and not fin_con_hora:
+        if fin_dia == dia:
+            return inicio, None, False, avisos   # el mismo día y sin hora de fin: solo se sabe cuándo empieza
+        # Varios días con hora de inicio y sin hora de fin: es un periodo; la hora no se inventa, se dice.
+        avisos.append(f"Dura varios días y no dice a qué hora termina: se agenda todo el día (empieza a las {crudo[11:16]}).")
+        todo = True
+    if todo:
+        return f"{dia}T00:00:00", (f"{fin_dia}T00:00:00" if fin_dia > dia else None), True, avisos
+    return inicio, fin_crudo, False, avisos
+
+
+_SIN_SENTIDO = {"n", "no", "nro", "num", "numero", "o", "de", "del", "la", "oficio", "carta", "circular", "multiple", "memorando",
+                "informe", "documento", "resolucion", "cedula", "notificacion"}
+
+
+def mismo_documento(a: str, b: str) -> bool:
+    """¿Es el mismo número de documento? «Oficio Circular N° 011-2026-2027-ABC-OM/CR» = «011-2026-2027-ABC-OM/CR», pero
+    no «004-2026-2027-DEGRL-DGSE-OM-CR» (mismo número y año, otra oficina). Se comparan las piezas del número, sin el
+    nombre del documento ni los ceros de la izquierda. Con esto se vincula SOLO: ante la duda, no. Pura."""
+    def piezas(t: str) -> tuple[str, ...]:
+        crudas = re.findall(r"[a-z0-9]+", _sin_tildes(t or "").lower())
+        return tuple(p.lstrip("0") or "0" if p.isdigit() else p for p in crudas if p not in _SIN_SENTIDO)
+
+    x, y = piezas(a), piezas(b)
+    return bool(x) and x == y and any(p.isdigit() for p in x) and len(x) >= 2
+
+
 # --- volver a pegar sobre lo que ya está ----------------------------------------------------
 
 
@@ -191,14 +236,27 @@ def _clave_de_participante(p: dict) -> str:
             else f"n:{(p.get('nombre') or '').strip().lower()}")
 
 
+def _dia_en_palabras(iso: str) -> str:
+    """«lun 25/01/2027»; lo que no es una fecha, tal cual."""
+    try:
+        d = date.fromisoformat(iso[:10])
+    except ValueError:
+        return iso
+    return f"{('lun', 'mar', 'mié', 'jue', 'vie', 'sáb', 'dom')[d.weekday()]} {d:%d/%m/%Y}"
+
+
 def _cuando_en_palabras(inicio: str | None, fin: str | None, todo_el_dia: bool) -> str:
-    """«2026-12-10 10:00–11:00» o «2026-12-10 · todo el día», para leer el antes y el después."""
+    """«jue 10/12/2026 10:00 a 11:00», «jue 10/12/2026 · todo el día» o «lun 25/01/2027 a vie 29/01/2027 · todo el día», para
+    leer el antes y el después (y compararlos: dos momentos distintos nunca se leen iguales)."""
     if not inicio:
         return ""
     dia, hora = inicio[:10], inicio[11:16]
+    # El periodo entero (2026-12-31): sin su último día, «25» y «25 al 29» se leían iguales y no se proponía el cambio.
+    ultimo = _dia_en_palabras(fin) if fin and fin[:10] > dia else ""
     if todo_el_dia:
-        return f"{dia} · todo el día"
-    return f"{dia} {hora}" + (f"–{fin[11:16]}" if fin and len(fin) >= 16 else "")
+        return _dia_en_palabras(dia) + (f" a {ultimo}" if ultimo else "") + " · todo el día"
+    cierre = f"{ultimo} {fin[11:16]}".strip() if fin and len(fin) >= 16 else ""
+    return f"{_dia_en_palabras(dia)} {hora}" + (f" a {cierre}" if cierre else "")
 
 
 def cambios_de_pegado(actual: dict, propuesto: dict) -> list[dict]:
@@ -236,23 +294,23 @@ def cambios_de_pegado(actual: dict, propuesto: dict) -> list[dict]:
         poner("descripcion", "", nota, {"descripcion": f"{vieja}\n\n{nota}".strip() if vieja else nota},
               etiqueta="Notas (se añaden a las de hoy)" if vieja else "Notas")
 
+    # Sin fin en el prompt se conserva lo que dura hoy (una sesión que se mueve de las 10:00 a las 15:00 sigue durando
+    # tres horas; una semana que se corre sigue siendo una semana): lo vacío del prompt nunca acorta lo que ya está.
+    todo = bool(propuesto.get("todo_el_dia"))
+    fin = propuesto.get("fin")
+    if not fin and actual.get("fin") and actual.get("inicio") and propuesto.get("inicio") and todo == bool(actual.get("todo_el_dia")):
+        try:
+            dura = datetime.fromisoformat(actual["fin"]) - datetime.fromisoformat(actual["inicio"])
+            fin = (datetime.fromisoformat(propuesto["inicio"]) + dura).isoformat()
+        except ValueError:
+            fin = None
     ahora_cuando = _cuando_en_palabras(actual.get("inicio"), actual.get("fin"), bool(actual.get("todo_el_dia")))
-    sera_cuando = _cuando_en_palabras(propuesto.get("inicio"), propuesto.get("fin"), bool(propuesto.get("todo_el_dia")))
+    sera_cuando = _cuando_en_palabras(propuesto.get("inicio"), fin, todo)
     if sera_cuando and sera_cuando != ahora_cuando:
-        # Sin hora de fin en el prompt se conserva lo que dura hoy (una sesión que se mueve de las
-        # 10:00 a las 15:00 sigue durando tres horas); si tampoco la tenía, queda sin fin.
-        fin = propuesto.get("fin")
-        if not fin and actual.get("fin") and actual.get("inicio") and not propuesto.get("todo_el_dia"):
-            try:
-                dura = datetime.fromisoformat(actual["fin"]) - datetime.fromisoformat(actual["inicio"])
-                fin = (datetime.fromisoformat(propuesto["inicio"]) + dura).isoformat()
-            except ValueError:
-                fin = None
         # Una SERIE se guarda entera: cambiarle la fecha mueve todas sus sesiones, no la de ese día. Se dice y
         # se deja sin marcar; una fecha suelta de la serie se corrige en su ficha, no desde aquí.
         aviso = "se repite: cambiar la fecha movería toda la serie" if actual.get("recurrencia") else ""
-        poner("cuando", ahora_cuando, _cuando_en_palabras(propuesto.get("inicio"), fin, bool(propuesto.get("todo_el_dia"))),
-              {"inicio": propuesto.get("inicio"), "fin": fin, "todo_el_dia": bool(propuesto.get("todo_el_dia"))}, aviso)
+        poner("cuando", ahora_cuando, sera_cuando, {"inicio": propuesto.get("inicio"), "fin": fin, "todo_el_dia": todo}, aviso)
 
     for clave, omision, nombres in (("tipo", "otro", TIPOS), ("modalidad", "presencial", MODALIDADES)):
         nuevo = (propuesto.get(clave) or "").strip()

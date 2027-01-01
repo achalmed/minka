@@ -338,15 +338,14 @@ async def registrar_actividades(actividades: list[dict], usuario_id: int) -> dic
     from minka.modelos import EventoAgenda
     from minka import agenda_cambios
     from minka import tareas as svc
-    from minka.agenda_reglas import estado_de_pegado
+    from minka.agenda_reglas import estado_de_pegado, momentos_de_pegado
     from minka.db import SesionMinka
 
     quien = SimpleNamespace(id=usuario_id)
     creados, existentes, actualizados, por_elegir, sin_actividad = [], [], [], [], []
     async with SesionMinka() as sesion:
         for a in actividades or []:
-            inicio = a["inicio"] if "T" in a["inicio"] else f"{a['inicio']}T00:00:00"
-            todo = bool(a.get("todo_el_dia")) or "T" not in a["inicio"]
+            inicio, fin, todo, _avisos = momentos_de_pegado(a)
             hecho = await agenda_cambios.aplicar(sesion, a, "", quien)
             titulo = a.get("titulo") or ""
             if hecho["accion"] == "actualizado":
@@ -361,7 +360,7 @@ async def registrar_actividades(actividades: list[dict], usuario_id: int) -> dic
                 continue
             datos = EventoEntrada(titulo=a["titulo"][:300], descripcion=a.get("descripcion") or "", tipo=a.get("tipo") or "otro",
                                   inicio=datetime.fromisoformat(inicio), estado=estado_de_pegado(a.get("confirmacion")),
-                                  fin=datetime.fromisoformat(a["fin"]) if a.get("fin") and "T" in a["fin"] else None, todo_el_dia=todo,
+                                  fin=datetime.fromisoformat(fin) if fin else None, todo_el_dia=todo,
                                   lugar=(a.get("lugar") or "")[:300], modalidad=a.get("modalidad") or "presencial", enlace=a.get("enlace") or "",
                                   recordatorio_minutos=a.get("recordatorio"))
             _validar(datos)

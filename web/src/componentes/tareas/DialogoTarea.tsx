@@ -37,6 +37,7 @@ import AddIcon from '@mui/icons-material/Add'
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import SendIcon from '@mui/icons-material/Send'
 import { api, esSinServidor, confirmar, PALETA } from '@qillqa/tiqsi'
+import HojasVinculadas from '@qillqa/tiqsi/hojas-vinculadas'
 import { guardarSinConexion, avisoBreve, SE_GUARDARA, sinIntro, sinSaltos, UNA_LINEA_QUE_CRECE } from './apoyo'
 import EnEsperaLista, { useEnEspera } from './EnEspera'
 import { avisarCambio, mensajeError, olvidarOpciones, tareaVista, useOpcionesTareas } from './datos'
@@ -386,6 +387,7 @@ export default function DialogoTarea({
         </Box>
         <TextField label="Detalle" value={b.descripcion} onChange={(e) => poner('descripcion', e.target.value)} multiline minRows={2} maxRows={10} disabled={soloLectura} placeholder="Qué se espera, a quién preguntar, de dónde sacar los datos…" />
         <SelectorVinculos valor={b.vinculos} alCambiar={(v) => poner('vinculos', v)} deshabilitado={soloLectura} />
+        {idActual && <HojasVinculadas nodo={`tarea:${idActual}`} soloLectura={soloLectura} />}
 
         <Box>
           <Typography variant="subtitle2">

@@ -495,7 +495,7 @@ export default function Agenda() {
                 !soloLectura && soportaReservadas && { etiqueta: reservadasVisibles ? 'Ocultar las reservadas al equipo' : 'Mostrar las reservadas al equipo', icono: reservadasVisibles ? <VisibilityOffOutlinedIcon fontSize="small" /> : <VisibilityOutlinedIcon fontSize="small" />, alPulsar: () => { void cambiarReservadasVisibles() } },
                 op?.legislatura !== undefined && { etiqueta: 'Legislatura y receso', icono: <AccountBalanceOutlinedIcon fontSize="small" />, alPulsar: () => setVerLegislatura(true) },
                 { etiqueta: 'Ver en otro calendario (ICS)', icono: <CalendarMonthOutlinedIcon fontSize="small" />, alPulsar: () => setSuscribir(true) },
-                !soloLectura && { etiqueta: 'Importar un .ics', icono: <UploadFileOutlinedIcon fontSize="small" />, alPulsar: () => setImportar(true) },
+                !soloLectura && !hay('ElegirEntrada') && { etiqueta: 'Importar un .ics', icono: <UploadFileOutlinedIcon fontSize="small" />, alPulsar: () => setImportar(true) },
               ]}
             >
               {!enLista && navegarDias}
@@ -643,6 +643,7 @@ export default function Agenda() {
         tipo="agenda-actividades"
         alManual={() => setNuevo({ fecha: vista === 'dia' ? isoDia(fecha) : isoDia(new Date()) })}
         alPrompt={() => { setVinculosPegar([]); setTextoPegar(''); setPegar(true) }}
+        otras={[{ titulo: 'Importar un archivo', ayuda: 'Un calendario .ics de Google, Outlook u otro.', icono: <UploadFileOutlinedIcon />, alElegir: () => setImportar(true) }]}
       />
       <DialogoPegarAgenda abierto={pegar} vinculos={vinculosPegar} textoInicial={textoPegar || undefined} alCerrar={() => { setPegar(false); setTextoPegar(''); setVinculosPegar([]) }} />
       <DialogoTarea abierto={tarea !== null} tareaId={tarea} alCerrar={() => setTarea(null)} />

@@ -129,6 +129,34 @@ def test_plantillas_genericas():
     assert pasos[0][1] == date(2026, 10, 5) and pasos[-1][1] == date(2026, 10, 8)
 
 
+def test_plantillas_de_pedidos_administrativos_y_de_personal():
+    """2026-12-22: lo que se pide al Congreso y el ingreso y la salida del personal, con su revisión a la semana."""
+    claves = {p["clave"] for p in r.plantillas_publicas()}
+    assert {"pedido_administrativo", "pedido_accesos", "ingreso_personal", "salida_personal"} <= claves
+    salida = r.pasos_con_fecha("salida_personal", date(2026, 12, 31))
+    assert any("Qillqa desactivado" in t and d == date(2026, 12, 31) for t, d in salida)
+    assert salida[-1][1] == date(2027, 1, 7)                       # nadie cierra sin confirmar que no queda acceso
+    assert r.pasos_con_fecha("pedido_administrativo", date(2026, 12, 1))[2][1] == date(2026, 12, 8)
+    for clave in claves:                                           # los pasos van en orden de fecha
+        dias = [d for _, d in r.PLANTILLAS[clave]["pasos"]]
+        assert dias == sorted(dias), clave
+
+
+def test_plantillas_de_los_formatos_de_la_casa():
+    """2026-12-22: sala para un evento, sala de prensa y atención en el aeropuerto, contadas hacia atrás desde el acto."""
+    claves = {p["clave"] for p in r.plantillas_publicas()}
+    assert {"evento_en_sala", "conferencia_de_prensa", "atencion_en_aeropuerto"} <= claves
+    aeropuerto = r.pasos_con_fecha("atencion_en_aeropuerto", date(2033, 5, 12))
+    enviar = next(d for t, d in aeropuerto if "dos días útiles" in t)
+    assert enviar == date(2033, 5, 8)                              # cuatro días antes: caben dos días útiles con fin de semana
+    assert all(d <= date(2033, 5, 12) for _, d in aeropuerto)
+    sala = r.pasos_con_fecha("evento_en_sala", date(2033, 5, 12))
+    assert any("firmar por el diputado" in t for t, _ in sala) and sala[-1][1] == date(2033, 5, 11)
+    for clave in ("evento_en_sala", "conferencia_de_prensa", "atencion_en_aeropuerto"):
+        dias = [d for _, d in r.PLANTILLAS[clave]["pasos"]]
+        assert dias == sorted(dias), clave
+
+
 def test_limpiezas_y_vinculos():
     assert r.limpiar_etiquetas(["#Comisión", "comisión", " Prensa Radio "]) == ["comisión", "prensa-radio"]
     assert r.limpiar_checklist([{"texto": " a "}, {"texto": ""}, "x", {"texto": "b", "hecha": 1}]) == [
